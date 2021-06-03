@@ -1,0 +1,25 @@
+[package]
+name = "butterback"
+version = "0.1.0"
+authors = ["Ruben De Smet <ruben.de.smet@rubdos.be>"]
+edition = "2018"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+anyhow = "1"
+thiserror = "1"
+
+futures = "0.3"
+tokio = "1.6"
+
+rusoto_glacier = "0.46.0"
+
+serde = "1"
+structopt = "0.3"
+
+aead = { version = "0.4", features = ["stream"] }
+chacha20poly1305 = "0.8"
+curve25519-dalek = "3"
+tiny-keccak = { version = "2.0", features = ["shake"] }
+rand = "0.7"
