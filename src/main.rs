@@ -1,6 +1,11 @@
 use anyhow::Result;
+use rusoto_core::Region;
+use rusoto_glacier::{GlacierClient, JobParameters, UploadMultipartPartInput};
 use std::path::PathBuf;
 use structopt::StructOpt;
+
+// 128MB chunks
+const CHUNK_SIZE: usize = 128 * 1024 * 1024;
 
 pub mod backup;
 pub mod btrfs;
@@ -45,6 +50,10 @@ pub struct BackupCommand {
     /// The path to the public key that should encrypt this backup
     #[structopt(short, long)]
     pub key: PathBuf,
+
+    /// Name of the Glacier Vault to upload to
+    #[structopt(short, long)]
+    pub vault: String,
 
     /// The path to where `butterback` should make volume snapshots
     ///
@@ -91,19 +100,60 @@ impl BackupCommand {
             subvolume,
             key,
             temp,
+            vault,
             history,
             mode,
         } = self;
+
+        // Connect to Glacier
+        use rusoto_glacier::Glacier;
+        let client = GlacierClient::new(Region::EuNorth1);
+        let request = rusoto_glacier::InitiateMultipartUploadInput {
+            account_id: "-".into(),
+            archive_description: Some(format!("Butterback backup of {}", subvolume.display())),
+            part_size: Some(format!("{}", CHUNK_SIZE)),
+            vault_name: vault.clone(),
+        };
+
+        let mp_response = client.initiate_multipart_upload(request).await.unwrap();
 
         let key = crypto::PublicKey::load_from(&key)?;
 
         let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume)?;
         let mut encrypted_stream = crypto::BackupStreamSealer::from_source_and_key(read_job, &key);
 
-        let mut buf = [0u8; 128];
+        let mut part = UploadMultipartPartInput {
+            account_id: "-".into(),
+            body: None,
+            checksum: None,
+            range: None, // In order?!
+            upload_id: mp_response.upload_id.clone().unwrap(),
+            vault_name: vault,
+        };
+
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        let mut total = 0;
         use tokio::io::AsyncReadExt;
-        while encrypted_stream.read(&mut buf).await? > 0 {
-            // println!("still reading...");
+        loop {
+            let mut this_chunk = 0;
+            loop {
+                let read = encrypted_stream.read(&mut buf[this_chunk..]).await?;
+                this_chunk += read;
+                if this_chunk == CHUNK_SIZE || read == 0 {
+                    break;
+                }
+            }
+            // XXX nice and inefficient.
+            part.body = Some(bytes::Bytes::copy_from_slice(&buf[..this_chunk]));
+            part.range = Some(format!("bytes {}-{}/*", total, total + this_chunk - 1));
+            part.checksum = Some(crypto::tree_hash(&buf[..this_chunk]));
+            let _result = client.upload_multipart_part(part.clone()).await.unwrap();
+            total += this_chunk;
+            println!("Uploaded {} MB", total / 1024 / 1024);
+
+            if this_chunk != CHUNK_SIZE {
+                break;
+            }
         }
 
         Ok(())
@@ -112,6 +162,7 @@ impl BackupCommand {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    dotenv::dotenv().ok();
     let opt = Opt::from_args();
     match opt {
         Opt::Backup(cmd) => cmd.run().await?,

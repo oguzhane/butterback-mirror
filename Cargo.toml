@@ -10,9 +10,15 @@ edition = "2018"
 anyhow = "1"
 thiserror = "1"
 
+bytes = "1"
+hex = "0.4"
+
+dotenv = "0.15"
+
 futures = "0.3"
 tokio = "1.6"
 
+rusoto_core = "0.46.0"
 rusoto_glacier = "0.46.0"
 
 serde = "1"
@@ -23,3 +29,4 @@ chacha20poly1305 = "0.8"
 curve25519-dalek = "3"
 tiny-keccak = { version = "2.0", features = ["shake"] }
 rand = "0.7"
+sha2 = "0.9"
