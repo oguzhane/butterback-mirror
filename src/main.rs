@@ -98,8 +98,7 @@ impl BackupCommand {
         let key = crypto::PublicKey::load_from(&key)?;
 
         let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume)?;
-        let mut encrypted_stream =
-            crypto::EncryptedBackupStream::from_source_and_key(read_job, &key);
+        let mut encrypted_stream = crypto::BackupStreamSealer::from_source_and_key(read_job, &key);
 
         let mut buf = [0u8; 128];
         use tokio::io::AsyncReadExt;

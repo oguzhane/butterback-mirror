@@ -68,7 +68,7 @@ impl PrivateKey {
     }
 }
 
-pub struct EncryptedBackupStream<T> {
+pub struct BackupStreamSealer<T> {
     source: T,
     ephemeral_public: Option<PublicKey>,
 
@@ -81,7 +81,7 @@ pub struct EncryptedBackupStream<T> {
     written_to_sink: Option<usize>,
 }
 
-impl<T: BackupSource> EncryptedBackupStream<T> {
+impl<T: BackupSource> BackupStreamSealer<T> {
     pub fn from_source_and_key(source: T, key: &PublicKey) -> Self {
         let (ephemeral_public, ephemeral_private) = generate_keypair();
 
@@ -113,7 +113,7 @@ impl<T: BackupSource> EncryptedBackupStream<T> {
     }
 }
 
-impl<T: BackupSource> AsyncRead for EncryptedBackupStream<T>
+impl<T: BackupSource> AsyncRead for BackupStreamSealer<T>
 where
     Self: Unpin,
     T: Unpin,
@@ -267,7 +267,7 @@ mod tests {
             } / BLOCK_SIZE;
 
             let (public, _private) = generate_keypair();
-            let stream = EncryptedBackupStream::from_source_and_key(buf, &public);
+            let stream = BackupStreamSealer::from_source_and_key(buf, &public);
             let out = read_until_end(stream).await?;
             assert_eq!(out.len(), plaintext.len() + 32 + blocks * 16);
         }
