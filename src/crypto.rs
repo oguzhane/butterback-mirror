@@ -24,7 +24,9 @@ pub fn tree_hash(input_bytes: &[u8]) -> String {
 
         for pair in hashes.chunks(2) {
             hasher.update(pair[0]);
-            hasher.update(pair[1]);
+            if pair.len() == 2 {
+                hasher.update(pair[1]);
+            }
             next_hashes.push(hasher.finalize_reset());
         }
 
