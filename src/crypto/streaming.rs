@@ -379,7 +379,7 @@ mod tests {
             let out = read_until_end(sealer).await?;
             assert_eq!(out.len(), plaintext.len() + 32 + blocks * 16);
 
-            let mut opener = BackupStreamOpener::from_source_and_key(
+            let opener = BackupStreamOpener::from_source_and_key(
                 MockSource(std::io::Cursor::new(out)),
                 private,
             );
