@@ -1,6 +1,6 @@
 use anyhow::Result;
 use rusoto_core::Region;
-use rusoto_glacier::{GlacierClient, JobParameters, UploadMultipartPartInput};
+use rusoto_glacier::{GlacierClient, UploadMultipartPartInput};
 use std::path::PathBuf;
 use structopt::StructOpt;
 
