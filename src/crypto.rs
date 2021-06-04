@@ -249,19 +249,6 @@ impl<T> BackupStreamOpener<T> {
         self.cipher = Some(ChaCha20Poly1305::new(Key::from_slice(&expanded_key)));
         Ok(())
     }
-
-    fn decrypt(&mut self) {
-        // Decrypt buffer
-        let mut nonce = [0u8; 12];
-        nonce[0..8].clone_from_slice(&self.block.to_le_bytes());
-        self.cipher
-            .as_ref()
-            .unwrap()
-            .decrypt_in_place(Nonce::from_slice(&nonce), b"", &mut self.scratch_space)
-            .expect("decrypt");
-        self.block += 1;
-        self.written_to_sink = Some(0);
-    }
 }
 
 impl<T: BackupSink> AsyncRead for BackupStreamOpener<T>
