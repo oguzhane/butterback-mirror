@@ -1,6 +1,6 @@
 use anyhow::Result;
 use rusoto_core::Region;
-use rusoto_glacier::{GlacierClient, UploadMultipartPartInput};
+use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipartPartInput};
 use std::path::PathBuf;
 use structopt::StructOpt;
 
@@ -128,11 +128,12 @@ impl BackupCommand {
             checksum: None,
             range: None, // In order?!
             upload_id: mp_response.upload_id.clone().unwrap(),
-            vault_name: vault,
+            vault_name: vault.clone(),
         };
 
         let mut buf = vec![0u8; CHUNK_SIZE];
         let mut total = 0;
+        let mut total_checksum = crypto::StreamingTreeHasher::default();
         use tokio::io::AsyncReadExt;
         loop {
             let mut this_chunk = 0;
@@ -143,11 +144,16 @@ impl BackupCommand {
                     break;
                 }
             }
+            total_checksum.write(&buf[..this_chunk]);
             // XXX nice and inefficient.
             part.body = Some(bytes::Bytes::copy_from_slice(&buf[..this_chunk]));
             part.range = Some(format!("bytes {}-{}/*", total, total + this_chunk - 1));
             part.checksum = Some(crypto::tree_hash(&buf[..this_chunk]));
-            let _result = client.upload_multipart_part(part.clone()).await.unwrap();
+            let result = client.upload_multipart_part(part.clone()).await.unwrap();
+            assert_eq!(
+                result.checksum.as_deref().map(str::to_lowercase),
+                part.checksum.as_deref().map(str::to_lowercase)
+            );
             total += this_chunk;
             println!("Uploaded {} MB", total / 1024 / 1024);
 
@@ -155,6 +161,17 @@ impl BackupCommand {
                 break;
             }
         }
+
+        println!("Finalizing archive.");
+        let command = CompleteMultipartUploadInput {
+            checksum: Some(total_checksum.finalize()),
+            account_id: "-".into(),
+            archive_size: Some(format!("{}", total)),
+            upload_id: mp_response.upload_id.clone().unwrap(),
+            vault_name: vault,
+        };
+        let result = client.complete_multipart_upload(command).await.unwrap();
+        println!("{:?}", result);
 
         Ok(())
     }
