@@ -1,15 +1,13 @@
 use anyhow::Result;
-use rusoto_core::Region;
-use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipartPartInput};
 use std::path::PathBuf;
 use structopt::StructOpt;
 
-// 128MB chunks
-const CHUNK_SIZE: usize = 128 * 1024 * 1024;
+use crate::backup::{CloudTarget, JobDescription};
 
 pub mod backup;
 pub mod btrfs;
 pub mod crypto;
+pub mod glacier;
 
 #[derive(Debug, StructOpt)]
 pub enum Opt {
@@ -50,6 +48,10 @@ pub struct BackupCommand {
     /// The path to the public key that should encrypt this backup
     #[structopt(short, long)]
     pub key: PathBuf,
+
+    /// Name of the AWS region to upload to
+    #[structopt(short, long)]
+    pub region: String,
 
     /// Name of the Glacier Vault to upload to
     #[structopt(short, long)]
@@ -100,78 +102,47 @@ impl BackupCommand {
             subvolume,
             key,
             temp,
+            region,
             vault,
             history,
             mode,
         } = self;
-
-        // Connect to Glacier
-        use rusoto_glacier::Glacier;
-        let client = GlacierClient::new(Region::EuNorth1);
-        let request = rusoto_glacier::InitiateMultipartUploadInput {
-            account_id: "-".into(),
-            archive_description: Some(format!("Butterback backup of {}", subvolume.display())),
-            part_size: Some(format!("{}", CHUNK_SIZE)),
-            vault_name: vault.clone(),
-        };
-
-        let mp_response = client.initiate_multipart_upload(request).await.unwrap();
 
         let key = crypto::PublicKey::load_from(&key)?;
 
         let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume)?;
         let mut encrypted_stream = crypto::BackupStreamSealer::from_source_and_key(read_job, &key);
 
-        let mut part = UploadMultipartPartInput {
-            account_id: "-".into(),
-            body: None,
-            checksum: None,
-            range: None, // In order?!
-            upload_id: mp_response.upload_id.clone().unwrap(),
-            vault_name: vault.clone(),
-        };
+        let glacier = glacier::GlacierVault::vault(region.parse()?, vault);
+        let mut upload_job = glacier.initiate_upload_job(JobDescription {}).await?;
+        // XXX run cleanup on error
 
-        let mut buf = vec![0u8; CHUNK_SIZE];
-        let mut total = 0;
-        let mut total_checksum = crypto::StreamingTreeHasher::default();
-        use tokio::io::AsyncReadExt;
-        loop {
-            let mut this_chunk = 0;
+        let upload_result = async {
+            use tokio::io::AsyncReadExt;
+            let mut total = 0;
+            let mut buf = [0u8; 1024];
             loop {
-                let read = encrypted_stream.read(&mut buf[this_chunk..]).await?;
-                this_chunk += read;
-                if this_chunk == CHUNK_SIZE || read == 0 {
+                let read = encrypted_stream.read(&mut buf).await?;
+                if read == 0 {
+                    // EOF
                     break;
                 }
+                upload_job.write(&buf[..read]).await?;
+                total += read;
+                println!("Uploaded {} MB", total / 1024 / 1024);
             }
-            total_checksum.write(&buf[..this_chunk]);
-            // XXX nice and inefficient.
-            part.body = Some(bytes::Bytes::copy_from_slice(&buf[..this_chunk]));
-            part.range = Some(format!("bytes {}-{}/*", total, total + this_chunk - 1));
-            part.checksum = Some(crypto::tree_hash(&buf[..this_chunk]));
-            let result = client.upload_multipart_part(part.clone()).await.unwrap();
-            assert_eq!(
-                result.checksum.as_deref().map(str::to_lowercase),
-                part.checksum.as_deref().map(str::to_lowercase)
-            );
-            total += this_chunk;
-            println!("Uploaded {} MB", total / 1024 / 1024);
+            Ok(())
+        }
+        .await;
 
-            if this_chunk != CHUNK_SIZE {
-                break;
-            }
+        if let Err(e) = upload_result {
+            println!("Cleaning up after error");
+            upload_job.clean_up().await?;
+            return Err(e);
         }
 
         println!("Finalizing archive.");
-        let command = CompleteMultipartUploadInput {
-            checksum: Some(total_checksum.finalize()),
-            account_id: "-".into(),
-            archive_size: Some(format!("{}", total)),
-            upload_id: mp_response.upload_id.clone().unwrap(),
-            vault_name: vault,
-        };
-        let result = client.complete_multipart_upload(command).await.unwrap();
-        println!("{:?}", result);
+        upload_job.finalize().await?;
 
         Ok(())
     }
