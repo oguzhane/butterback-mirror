@@ -110,11 +110,16 @@ impl BackupCommand {
 
         let key = crypto::PublicKey::load_from(&key)?;
 
-        let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume)?;
+        let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume.clone())?;
         let mut encrypted_stream = crypto::BackupStreamSealer::from_source_and_key(read_job, &key);
 
         let glacier = glacier::GlacierVault::vault(region.parse()?, vault);
-        let mut upload_job = glacier.initiate_upload_job(JobDescription {}).await?;
+        let mut upload_job = glacier
+            .initiate_upload_job(JobDescription {
+                volume: subvolume.display().to_string(),
+                kind: backup::BackupJobKind::Full,
+            })
+            .await?;
         // XXX run cleanup on error
 
         let upload_result = async {

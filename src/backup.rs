@@ -1,17 +1,43 @@
-use std::fmt::Display;
+use std::{fmt::Display, str::FromStr};
 
 use tokio::io::AsyncRead;
 
 pub trait BackupSource: AsyncRead {}
 pub trait BackupSink: AsyncRead {}
 
-#[derive(Debug)]
-pub struct JobDescription {}
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum BackupJobKind {
+    Full,
+    Incremental { parent: String },
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct JobDescription {
+    pub volume: String,
+    pub kind: BackupJobKind,
+}
+
+impl FromStr for JobDescription {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        const SEP: &str = "---\n";
+        let start_pos = s
+            .find(SEP)
+            .ok_or_else(|| anyhow::format_err!("No --- separator in description"))?;
+        let (_preamble, yaml) = s.split_at(start_pos + SEP.len());
+        Ok(serde_yaml::from_str(yaml)?)
+    }
+}
 
 impl Display for JobDescription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // XXX
-        write!(f, "Butterback backup")
+        writeln!(f, "Butterback backup")?;
+        writeln!(f, "---")?;
+        let s = serde_yaml::to_string(self).map_err(|_e| std::fmt::Error)?;
+        f.write_str(&s)?;
+
+        Ok(())
     }
 }
 
@@ -22,4 +48,29 @@ pub trait CloudTarget {
         &self,
         description: JobDescription,
     ) -> anyhow::Result<Self::UploadJob>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ser_de_description() {
+        let full_descr = JobDescription {
+            kind: BackupJobKind::Full,
+            volume: "/foo/bar".into(),
+        };
+        let incr_descr = JobDescription {
+            kind: BackupJobKind::Incremental {
+                parent: "Some Id from Amazon".into(),
+            },
+            volume: "/foo/bar".into(),
+        };
+
+        for item in &[full_descr, incr_descr] {
+            let s = item.to_string();
+            let deser: JobDescription = s.parse().unwrap();
+            assert_eq!(&deser, item);
+        }
+    }
 }

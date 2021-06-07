@@ -25,6 +25,7 @@ rusoto_glacier = "0.46.0"
 
 serde = "1"
 structopt = "0.3"
+serde_yaml = "0.8"
 
 aead = { version = "0.4", features = ["stream"] }
 chacha20poly1305 = "0.8"
