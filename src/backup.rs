@@ -25,7 +25,7 @@ impl FromStr for JobDescription {
         let start_pos = s
             .find(SEP)
             .ok_or_else(|| anyhow::format_err!("No --- separator in description"))?;
-        let (_preamble, yaml) = s.split_at(start_pos + SEP.len());
+        let (_preamble, yaml) = s.split_at(start_pos);
         Ok(serde_yaml::from_str(yaml)?)
     }
 }
@@ -33,7 +33,6 @@ impl FromStr for JobDescription {
 impl Display for JobDescription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "Butterback backup")?;
-        writeln!(f, "---")?;
         let s = serde_yaml::to_string(self).map_err(|_e| std::fmt::Error)?;
         f.write_str(&s)?;
 
