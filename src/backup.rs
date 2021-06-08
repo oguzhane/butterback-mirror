@@ -11,6 +11,19 @@ pub enum BackupJobKind {
     Incremental { parent: String },
 }
 
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct Inventory {
+    pub inventory: Vec<ArchiveDescription>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ArchiveDescription {
+    pub archive_id: String,
+    pub description: String,
+    pub date: chrono::DateTime<chrono::Utc>,
+    pub metadata: String,
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct JobDescription {
     pub volume: String,
@@ -47,6 +60,8 @@ pub trait CloudTarget {
         &self,
         description: JobDescription,
     ) -> anyhow::Result<Self::UploadJob>;
+
+    async fn inventory(&self) -> anyhow::Result<Inventory>;
 }
 
 #[cfg(test)]

@@ -14,6 +14,40 @@ pub enum Opt {
     Backup(BackupCommand),
     Restore,
     KeyGen(KeyGenCommand),
+    /// Recreate inventory file from the cloud provider.
+    ///
+    /// For Amazon, expect four hours.
+    ScanInventory(InventoryScanCommand),
+}
+
+#[derive(Debug, structopt::StructOpt)]
+pub struct InventoryScanCommand {
+    /// The path where to store the key material.
+    ///
+    /// Will generate `path.priv` and `path.pub`, and as such by default generates `butterback.priv` and `butterback.pub`
+    #[structopt(short, long, default_value = "inventory.yaml")]
+    pub path: PathBuf,
+
+    /// Name of the AWS region to upload to
+    #[structopt(short, long)]
+    pub region: String,
+
+    /// Name of the Glacier Vault to upload to
+    #[structopt(short, long)]
+    pub vault: String,
+}
+
+impl InventoryScanCommand {
+    pub async fn run(self) -> anyhow::Result<()> {
+        let Self {
+            path,
+            region,
+            vault,
+        } = self;
+        let client = glacier::GlacierVault::vault(region.parse()?, vault);
+        let inventory = client.inventory().await?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, structopt::StructOpt)]
@@ -161,6 +195,7 @@ async fn main() -> Result<()> {
         Opt::Backup(cmd) => cmd.run().await?,
         Opt::Restore => todo!(),
         Opt::KeyGen(cmd) => cmd.run().await?,
+        Opt::ScanInventory(cmd) => cmd.run().await?,
     }
     Ok(())
 }

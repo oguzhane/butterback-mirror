@@ -96,6 +96,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chacha20poly1305",
+ "chrono",
  "curve25519-dalek",
  "dotenv",
  "futures",
@@ -104,6 +105,7 @@ dependencies = [
  "rusoto_core",
  "rusoto_glacier",
  "serde",
+ "serde_json",
  "serde_yaml",
  "sha2",
  "structopt",
@@ -171,6 +173,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "serde",
+ "time 0.1.43",
  "winapi",
 ]
 
@@ -1037,7 +1040,7 @@ dependencies = [
  "rustc_version",
  "serde",
  "sha2",
- "time",
+ "time 0.2.26",
  "tokio",
 ]
 
@@ -1343,6 +1346,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "time"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca8a50ef2360fbd1eeb0ecd46795a87a19024eb4b53c5dc916ca1fd95fe62438"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]

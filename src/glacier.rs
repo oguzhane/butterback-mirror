@@ -1,8 +1,10 @@
 use rusoto_core::Region;
-use rusoto_glacier::{AbortMultipartUploadInput, Glacier};
+use rusoto_glacier::{
+    AbortMultipartUploadInput, DescribeJobInput, GetJobOutputInput, Glacier, JobParameters,
+};
 use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipartPartInput};
 
-use crate::backup::{CloudTarget, JobDescription};
+use crate::backup::{ArchiveDescription, CloudTarget, JobDescription};
 
 // 128MB chunks
 const CHUNK_SIZE: usize = 128 * 1024 * 1024;
@@ -19,6 +21,37 @@ impl GlacierVault {
             account_id: "-".to_string(),
             vault_name: name,
             region,
+        }
+    }
+}
+
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "PascalCase")]
+struct GlacierVaultInventory {
+    #[serde(rename = "VaultARN")]
+    vault_arn: String,
+    inventory_date: chrono::DateTime<chrono::Utc>,
+    archive_list: Vec<GlacierArchiveDescription>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Debug)]
+#[serde(rename_all = "PascalCase")]
+struct GlacierArchiveDescription {
+    archive_description: String,
+    archive_id: String,
+    creation_date: chrono::DateTime<chrono::Utc>,
+    #[serde(rename = "SHA256TreeHash")]
+    sha256_tree_hash: String,
+    size: usize,
+}
+
+impl From<GlacierArchiveDescription> for ArchiveDescription {
+    fn from(f: GlacierArchiveDescription) -> ArchiveDescription {
+        ArchiveDescription {
+            metadata: serde_json::to_string(&f).unwrap(),
+            archive_id: f.archive_id,
+            date: f.creation_date,
+            description: f.archive_description,
         }
     }
 }
@@ -51,6 +84,76 @@ impl CloudTarget for GlacierVault {
             complete_checksum: Default::default(),
             total_uploaded: 0,
         })
+    }
+
+    async fn inventory(&self) -> anyhow::Result<crate::backup::Inventory> {
+        let request = rusoto_glacier::DescribeVaultInput {
+            account_id: self.account_id.clone(),
+            vault_name: self.vault_name.clone(),
+        };
+
+        let client = GlacierClient::new(self.region.clone());
+        let result = client.describe_vault(request).await?;
+        println!("Vault: {:?}", result);
+
+        let job_description = rusoto_glacier::InitiateJobInput {
+            account_id: self.account_id.clone(),
+            job_parameters: Some(JobParameters {
+                archive_id: None,
+                description: Some("Butterback `inventory` scan".into()),
+                format: Some("JSON".into()),
+                inventory_retrieval_parameters: None,
+                output_location: None,
+                retrieval_byte_range: None,
+                sns_topic: None, // XXX that would be nicer
+                select_parameters: None,
+                tier: None,
+                type_: Some("inventory-retrieval".into()),
+            }),
+            vault_name: self.vault_name.clone(),
+        };
+        let job = client.initiate_job(job_description).await?;
+        println!("Started inventory job: {:?}", job);
+        println!("Will poll progress every 60 s");
+
+        let res = loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let res = client
+                .describe_job(DescribeJobInput {
+                    account_id: self.account_id.clone(),
+                    job_id: job.job_id.clone().unwrap(),
+                    vault_name: self.vault_name.clone(),
+                })
+                .await?;
+            println!("Progress: {:?}", res);
+            if res.completed == Some(true) {
+                break res;
+            }
+        };
+
+        if res.status_code.as_deref() != Some("Succeeded") {
+            anyhow::bail!("Could not receive inventory: {:?}", res.status_message);
+        }
+
+        let output = client
+            .get_job_output(GetJobOutputInput {
+                account_id: self.account_id.clone(),
+                job_id: job.job_id.clone().unwrap(),
+                range: None,
+                vault_name: self.vault_name.clone(),
+            })
+            .await?;
+
+        let s = std::str::from_utf8(output.body.as_deref().unwrap())?;
+
+        let vault_inventory: GlacierVaultInventory = serde_json::from_str(s)?;
+        println!("Vault inventory: {}", vault_inventory.inventory_date);
+        let inventory = vault_inventory
+            .archive_list
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        Ok(crate::backup::Inventory { inventory })
     }
 }
 
@@ -237,5 +340,53 @@ mod tests {
             tree_hash(&inner);
             // XXX test vectors could be nice
         }
+    }
+
+    #[test]
+    fn parse_json() -> anyhow::Result<()> {
+        // https://docs.aws.amazon.com/amazonglacier/latest/dev/api-job-output-get.html
+        let from_aws = r#"{
+ "VaultARN": "arn:aws:glacier:us-west-2:012345678901:vaults/examplevault",
+ "InventoryDate": "2011-12-12T14:19:01Z",
+ "ArchiveList": [
+   {
+     "ArchiveId": "DMTmICA2n5Tdqq5BV2z7og-A20xnpAPKt3UXwWxdWsn_D6auTUrW6kwy5Qyj9xd1MCE1mBYvMQ63LWaT8yTMzMaCxB_9VBWrW4Jw4zsvg5kehAPDVKcppUD1X7b24JukOr4mMAq-oA",
+     "ArchiveDescription": "my archive1",
+     "CreationDate": "2012-05-15T17:19:46.700Z",
+     "Size": 2140123,
+     "SHA256TreeHash": "6b9d4cf8697bd3af6aa1b590a0b27b337da5b18988dbcc619a3e608a554a1e62"
+   },
+   {
+     "ArchiveId": "2lHzwhKhgF2JHyvCS-ZRuF08IQLuyB4265Hs3AXj9MoAIhz7tbXAvcFeHusgU_hViO1WeCBe0N5lsYYHRyZ7rrmRkNRuYrXUs_sjl2K8ume_7mKO_0i7C-uHE1oHqaW9d37pabXrSA",
+     "ArchiveDescription": "my archive2",
+     "CreationDate": "2012-05-15T17:21:39.339Z",
+     "Size": 2140123,
+     "SHA256TreeHash": "7f2fe580edb35154041fa3d4b41dd6d3adaef0c85d2ff6309f1d4b520eeecda3"
+   }
+  ]
+}
+        "#;
+
+        let from_nas = r#"{
+  "VaultARN": "arn:aws:glacier:eu-north-1:111111111111:vaults/rubdos.be-butterback",
+  "InventoryDate": "2021-06-05T20:40:09Z",
+  "ArchiveList": [
+    {
+      "ArchiveId": "Q2TDpjCaUlfQXqaaK00ZejqnjnIuClBIKAalJ0ejOMs4f7jj4yyvxufLIjwBfE8iNBLtfZ2cgwF6WAbhXq-39JEbWGABcj425kgKA34O_RwTQ7oZsP7e3kjdOqnqPlooOUxMz8ymyg",
+      "ArchiveDescription": "Butterback backup of /data/foobar-snap/",
+      "CreationDate": "2021-06-05T09:26:01Z",
+      "Size": 533,
+      "SHA256TreeHash": "40ba6be9ca7720503cbba8354bcd2dc1118594f8bd373082ba7909f1549527ab"
+    }
+  ]
+}"#;
+
+        for item in &[from_aws, from_nas] {
+            let gvi: GlacierVaultInventory = serde_json::from_str(item)?;
+            let _inventory: Vec<ArchiveDescription> =
+                gvi.archive_list.into_iter().map(Into::into).collect();
+        }
+
+        Ok(())
     }
 }
