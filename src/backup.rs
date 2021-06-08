@@ -23,7 +23,7 @@ impl Inventory {
         Ok(())
     }
 
-    pub fn load(path: &Path) -> anyhow::Result<()> {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
         let f = std::fs::File::open(path)?;
         Ok(serde_yaml::from_reader(f)?)
     }

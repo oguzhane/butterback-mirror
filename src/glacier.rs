@@ -83,6 +83,8 @@ impl CloudTarget for GlacierVault {
             block: Vec::with_capacity(CHUNK_SIZE),
             complete_checksum: Default::default(),
             total_uploaded: 0,
+            creation_date: chrono::Utc::now(),
+            description: description.to_string(),
         })
     }
 
@@ -178,6 +180,9 @@ pub struct GlacierUploadJob {
     upload_id: String,
     vault_name: String,
 
+    creation_date: chrono::DateTime<chrono::Utc>,
+    description: String,
+
     block: Vec<u8>,
 
     complete_checksum: StreamingTreeHasher,
@@ -241,13 +246,14 @@ impl GlacierUploadJob {
         Ok(())
     }
 
-    pub async fn finalize(mut self) -> anyhow::Result<()> {
+    pub async fn finalize(mut self) -> anyhow::Result<ArchiveDescription> {
         if !self.block.is_empty() {
             self.upload_block().await?;
         }
 
+        let tree_hash = self.complete_checksum.finalize();
         let command = CompleteMultipartUploadInput {
-            checksum: Some(self.complete_checksum.finalize()),
+            checksum: Some(tree_hash.clone()),
             account_id: "-".into(),
             archive_size: Some(format!("{}", self.total_uploaded)),
             upload_id: self.upload_id.clone(),
@@ -260,7 +266,16 @@ impl GlacierUploadJob {
             .unwrap();
         println!("{:?}", result);
 
-        Ok(())
+        Ok(GlacierArchiveDescription {
+            archive_id: result
+                .archive_id
+                .ok_or_else(|| anyhow::format_err!("Upload did not return archive id"))?,
+            archive_description: self.description,
+            creation_date: self.creation_date,
+            sha256_tree_hash: tree_hash,
+            size: self.total_uploaded,
+        }
+        .into())
     }
 }
 

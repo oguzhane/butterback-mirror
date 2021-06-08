@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::path::PathBuf;
 use structopt::StructOpt;
 
-use crate::backup::{CloudTarget, JobDescription};
+use crate::backup::{CloudTarget, Inventory, JobDescription};
 
 pub mod backup;
 pub mod btrfs;
@@ -22,17 +22,15 @@ pub enum Opt {
 
 #[derive(Debug, structopt::StructOpt)]
 pub struct InventoryScanCommand {
-    /// The path where to store the key material.
-    ///
-    /// Will generate `path.priv` and `path.pub`, and as such by default generates `butterback.priv` and `butterback.pub`
+    /// The path where to store the inventory.
     #[structopt(short, long, default_value = "inventory.yaml")]
     pub path: PathBuf,
 
-    /// Name of the AWS region to upload to
+    /// Name of the AWS region containing the vault
     #[structopt(short, long)]
     pub region: String,
 
-    /// Name of the Glacier Vault to upload to
+    /// Name of the Glacier Vault to scan
     #[structopt(short, long)]
     pub vault: String,
 }
@@ -98,11 +96,11 @@ pub struct BackupCommand {
     #[structopt(short, long)]
     pub temp: Option<PathBuf>,
 
-    /// The filepath where `butterback` may store its history to compute incremental backups
+    /// The filepath where `butterback` may store its inventory to compute incremental backups
     ///
-    /// Defaults to `subvolume/.butterback`
-    #[structopt(short, long)]
-    pub history: Option<PathBuf>,
+    /// Defaults to `inventory.yaml`
+    #[structopt(short, long, default_value = "inventory.yaml")]
+    pub inventory: PathBuf,
 }
 
 impl KeyGenCommand {
@@ -139,7 +137,7 @@ impl BackupCommand {
             temp,
             region,
             vault,
-            history,
+            inventory,
             mode,
         } = self;
 
@@ -182,7 +180,12 @@ impl BackupCommand {
         }
 
         println!("Finalizing archive.");
-        upload_job.finalize().await?;
+        let desc = upload_job.finalize().await?;
+
+        // Update inventory file
+        let mut inventory = Inventory::load(&inventory)?;
+        let job_desc = desc.description.parse()?;
+        inventory.inventory.push((desc, job_desc));
 
         Ok(())
     }
