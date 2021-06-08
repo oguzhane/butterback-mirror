@@ -1,4 +1,6 @@
 use anyhow::Result;
+use backup::BackupJobKind;
+use itertools::Itertools;
 use std::path::PathBuf;
 use structopt::StructOpt;
 
@@ -18,13 +20,64 @@ pub enum Opt {
     ///
     /// For Amazon, expect four hours.
     ScanInventory(InventoryScanCommand),
+    /// Pretty-prints the current back-up inventory
+    Inventory(ShowInventoryCommand),
+}
+
+#[derive(Debug, structopt::StructOpt)]
+pub struct ShowInventoryCommand {
+    /// The path where to store the inventory.
+    #[structopt(short, long, default_value = "inventory.yaml")]
+    pub inventory: PathBuf,
+}
+
+impl ShowInventoryCommand {
+    pub async fn run(self) -> anyhow::Result<()> {
+        let Self { inventory } = self;
+        let mut inventory = Inventory::load(&inventory)?;
+        inventory
+            .inventory
+            .sort_by_key(|x| (x.1.volume.clone(), x.0.date));
+        let full_backups = inventory
+            .inventory
+            .iter()
+            .filter(|b| b.1.kind == BackupJobKind::Full);
+
+        if inventory.inventory.is_empty() {
+            println!("No backups in inventory.  Try scanning the inventory with `butterback scan-inventory`");
+        }
+
+        for (volume, backups) in &full_backups.group_by(|x| &x.1.volume) {
+            println!("Backups for volume {}", volume);
+            let mut total = 0;
+            for (archive, _job) in backups {
+                let glacier_metadata: Option<glacier::GlacierArchiveDescription> =
+                    serde_json::from_str(&archive.metadata).ok();
+                if let Some(glacier_metadata) = glacier_metadata {
+                    println!(
+                        "├── at {} ({} MB)",
+                        archive.date,
+                        glacier_metadata.size / 1024 / 1024
+                    );
+                    total += glacier_metadata.size;
+                }
+            }
+            println!(
+                "└────>  Total accumulated archive size: {} bytes ({} MB)",
+                total,
+                total / 1024 / 1024
+            );
+        }
+
+        Ok(())
+    }
 }
 
 #[derive(Debug, structopt::StructOpt)]
 pub struct InventoryScanCommand {
     /// The path where to store the inventory.
     #[structopt(short, long, default_value = "inventory.yaml")]
-    pub path: PathBuf,
+    pub inventory: PathBuf,
 
     /// Name of the AWS region containing the vault
     #[structopt(short, long)]
@@ -38,13 +91,13 @@ pub struct InventoryScanCommand {
 impl InventoryScanCommand {
     pub async fn run(self) -> anyhow::Result<()> {
         let Self {
-            path,
+            inventory: inventory_path,
             region,
             vault,
         } = self;
         let client = glacier::GlacierVault::vault(region.parse()?, vault);
         let inventory = client.inventory().await?;
-        inventory.write(&path)?;
+        inventory.write(&inventory_path)?;
         Ok(())
     }
 }
@@ -137,7 +190,7 @@ impl BackupCommand {
             temp,
             region,
             vault,
-            inventory,
+            inventory: inventory_path,
             mode,
         } = self;
 
@@ -183,9 +236,10 @@ impl BackupCommand {
         let desc = upload_job.finalize().await?;
 
         // Update inventory file
-        let mut inventory = Inventory::load(&inventory)?;
+        let mut inventory = Inventory::load(&inventory_path)?;
         let job_desc = desc.description.parse()?;
         inventory.inventory.push((desc, job_desc));
+        inventory.write(&inventory_path)?;
 
         Ok(())
     }
@@ -201,6 +255,7 @@ async fn main() -> Result<()> {
         Opt::Restore => todo!(),
         Opt::KeyGen(cmd) => cmd.run().await?,
         Opt::ScanInventory(cmd) => cmd.run().await?,
+        Opt::Inventory(cmd) => cmd.run().await?,
     }
     Ok(())
 }

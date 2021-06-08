@@ -27,22 +27,22 @@ impl GlacierVault {
 
 #[derive(serde::Deserialize, Debug)]
 #[serde(rename_all = "PascalCase")]
-struct GlacierVaultInventory {
+pub struct GlacierVaultInventory {
     #[serde(rename = "VaultARN")]
-    vault_arn: String,
-    inventory_date: chrono::DateTime<chrono::Utc>,
-    archive_list: Vec<GlacierArchiveDescription>,
+    pub vault_arn: String,
+    pub inventory_date: chrono::DateTime<chrono::Utc>,
+    pub archive_list: Vec<GlacierArchiveDescription>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Debug)]
 #[serde(rename_all = "PascalCase")]
-struct GlacierArchiveDescription {
-    archive_description: String,
-    archive_id: String,
-    creation_date: chrono::DateTime<chrono::Utc>,
+pub struct GlacierArchiveDescription {
+    pub archive_description: String,
+    pub archive_id: String,
+    pub creation_date: chrono::DateTime<chrono::Utc>,
     #[serde(rename = "SHA256TreeHash")]
-    sha256_tree_hash: String,
-    size: usize,
+    pub sha256_tree_hash: String,
+    pub size: usize,
 }
 
 impl From<GlacierArchiveDescription> for ArchiveDescription {
