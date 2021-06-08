@@ -11,6 +11,8 @@ pub mod btrfs;
 pub mod crypto;
 pub mod glacier;
 
+mod retry;
+
 #[derive(Debug, StructOpt)]
 pub enum Opt {
     Backup(BackupCommand),

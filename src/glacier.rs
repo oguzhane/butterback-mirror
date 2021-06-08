@@ -207,16 +207,20 @@ impl GlacierUploadJob {
             upload_id: self.upload_id.clone(),
             vault_name: self.vault_name.clone(),
         };
-        // XXX retry this request when it fails.
-        // https://github.com/rusoto/rusoto/issues/1686
-        // Inspiration: https://github.com/swift-nav/esthri/blob/master/src/esthri/src/retry.rs
-        let result = self.client.upload_multipart_part(part.clone()).await?;
+        let result = crate::retry::handle_dispatch_error(|| async {
+            self.client.upload_multipart_part(part.clone()).await
+        })
+        .await?;
         assert_eq!(
             result.checksum.as_deref().map(str::to_lowercase),
             part.checksum.as_deref().map(str::to_lowercase)
         );
-        log::debug!("Wrote {} bytes", self.block.len());
         self.total_uploaded += self.block.len();
+        log::info!(
+            "Wrote {} bytes (total {} transmitted)",
+            self.block.len(),
+            self.total_uploaded
+        );
         self.block.clear();
 
         Ok(())
