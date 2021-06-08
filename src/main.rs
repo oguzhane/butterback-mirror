@@ -46,6 +46,7 @@ impl InventoryScanCommand {
         } = self;
         let client = glacier::GlacierVault::vault(region.parse()?, vault);
         let inventory = client.inventory().await?;
+        inventory.write(&path)?;
         Ok(())
     }
 }
@@ -190,6 +191,7 @@ impl BackupCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     dotenv::dotenv().ok();
+    env_logger::init();
     let opt = Opt::from_args();
     match opt {
         Opt::Backup(cmd) => cmd.run().await?,

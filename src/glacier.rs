@@ -151,7 +151,21 @@ impl CloudTarget for GlacierVault {
         let inventory = vault_inventory
             .archive_list
             .into_iter()
-            .map(Into::into)
+            .filter_map(|desc| {
+                let desc: ArchiveDescription = desc.into();
+                let job = match desc.description.parse() {
+                    Ok(job) => job,
+                    Err(_) => {
+                        log::error!(
+                            "Could not parse archive {} with description {}",
+                            desc.archive_id,
+                            desc.description
+                        );
+                        return None;
+                    }
+                };
+                Some((desc, job))
+            })
             .collect();
         Ok(crate::backup::Inventory { inventory })
     }

@@ -1,4 +1,4 @@
-use std::{fmt::Display, str::FromStr};
+use std::{fmt::Display, path::Path, str::FromStr};
 
 use tokio::io::AsyncRead;
 
@@ -13,7 +13,20 @@ pub enum BackupJobKind {
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Inventory {
-    pub inventory: Vec<ArchiveDescription>,
+    pub inventory: Vec<(ArchiveDescription, JobDescription)>,
+}
+
+impl Inventory {
+    pub fn write(&self, path: &Path) -> anyhow::Result<()> {
+        let f = std::fs::File::create(path)?;
+        serde_yaml::to_writer(f, self)?;
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> anyhow::Result<()> {
+        let f = std::fs::File::open(path)?;
+        Ok(serde_yaml::from_reader(f)?)
+    }
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
