@@ -47,19 +47,19 @@ impl FromStr for JobDescription {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        const SEP: &str = "---\n";
+        const SEP: &str = "JSON::";
         let start_pos = s
             .find(SEP)
             .ok_or_else(|| anyhow::format_err!("No --- separator in description"))?;
-        let (_preamble, yaml) = s.split_at(start_pos);
+        let (_preamble, yaml) = s.split_at(start_pos + SEP.len());
         Ok(serde_yaml::from_str(yaml)?)
     }
 }
 
 impl Display for JobDescription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "Butterback backup")?;
-        let s = serde_yaml::to_string(self).map_err(|_e| std::fmt::Error)?;
+        write!(f, "Butterback backup - JSON::")?;
+        let s = serde_json::to_string(self).map_err(|_e| std::fmt::Error)?;
         f.write_str(&s)?;
 
         Ok(())

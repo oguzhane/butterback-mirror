@@ -188,6 +188,7 @@ impl GlacierUploadJob {
     pub async fn upload_block(&mut self) -> anyhow::Result<()> {
         self.complete_checksum.write(&self.block);
 
+        log::debug!("Will write {} bytes", self.block.len());
         let part = UploadMultipartPartInput {
             account_id: self.account_id.clone(),
             // XXX nice and inefficient.
@@ -209,6 +210,8 @@ impl GlacierUploadJob {
             result.checksum.as_deref().map(str::to_lowercase),
             part.checksum.as_deref().map(str::to_lowercase)
         );
+        log::debug!("Wrote {} bytes", self.block.len());
+        self.total_uploaded += self.block.len();
         self.block.clear();
 
         Ok(())
@@ -222,7 +225,6 @@ impl GlacierUploadJob {
             if self.block.len() == CHUNK_SIZE {
                 self.upload_block().await?;
             }
-            self.total_uploaded += take;
         }
         Ok(())
     }
