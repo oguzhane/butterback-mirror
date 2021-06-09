@@ -320,11 +320,13 @@ impl StreamingTreeHasher {
             let mut next_hashes = Vec::new();
 
             for pair in hashes.chunks(2) {
-                hasher.update(pair[0]);
                 if pair.len() == 2 {
+                    hasher.update(pair[0]);
                     hasher.update(pair[1]);
+                    next_hashes.push(hasher.finalize_reset().into());
+                } else {
+                    next_hashes.push(pair[0]);
                 }
-                next_hashes.push(hasher.finalize_reset().into());
             }
 
             hashes = next_hashes;
