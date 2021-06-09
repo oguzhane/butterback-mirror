@@ -212,7 +212,6 @@ impl BackupCommand {
 
         let upload_result = async {
             use tokio::io::AsyncReadExt;
-            let mut total = 0;
             let mut buf = [0u8; 1024];
             loop {
                 let read = encrypted_stream.read(&mut buf).await?;
@@ -221,8 +220,6 @@ impl BackupCommand {
                     break;
                 }
                 upload_job.write(&buf[..read]).await?;
-                total += read;
-                println!("Uploaded {} MB", total / 1024 / 1024);
             }
             Ok(())
         }
@@ -250,7 +247,8 @@ impl BackupCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     dotenv::dotenv().ok();
-    env_logger::init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("butterback=info"))
+        .init();
     let opt = Opt::from_args();
     match opt {
         Opt::Backup(cmd) => cmd.run().await?,

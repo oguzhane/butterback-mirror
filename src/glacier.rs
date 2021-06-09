@@ -252,8 +252,17 @@ impl GlacierUploadJob {
 
     pub async fn finalize(mut self) -> anyhow::Result<ArchiveDescription> {
         if !self.block.is_empty() {
-            self.upload_block().await?;
+            use anyhow::Context;
+            log::debug!("Sending last block of {} bytes", self.block.len());
+            if let Err(e) = self.upload_block().await.context("uploading final block") {
+                self.clean_up().await.with_context(|| {
+                    format!("while cleaning up because of previous error {}", e)
+                })?;
+                return Err(e);
+            }
         }
+
+        log::debug!("Finalizing archive after {} bytes", self.total_uploaded);
 
         let tree_hash = self.complete_checksum.finalize();
         let command = CompleteMultipartUploadInput {
@@ -263,12 +272,8 @@ impl GlacierUploadJob {
             upload_id: self.upload_id.clone(),
             vault_name: self.vault_name.clone(),
         };
-        let result = self
-            .client
-            .complete_multipart_upload(command)
-            .await
-            .unwrap();
-        println!("{:?}", result);
+        let result = self.client.complete_multipart_upload(command).await?;
+        log::debug!("{:?}", result);
 
         Ok(GlacierArchiveDescription {
             archive_id: result
