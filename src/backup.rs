@@ -9,7 +9,7 @@ use itertools::Itertools;
 use tokio::io::AsyncRead;
 
 pub trait BackupSource: AsyncRead {}
-pub trait BackupSink: AsyncRead {}
+pub trait BackupSink /* : AsyncWrite */ {}
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub enum BackupJobKind {
@@ -141,12 +141,21 @@ impl Display for JobDescription {
 #[async_trait::async_trait]
 pub trait CloudTarget {
     type UploadJob;
+    type RetrievalJob;
+    type RetrievalParameters: Default;
+
     async fn initiate_upload_job(
         &self,
         description: JobDescription,
     ) -> anyhow::Result<Self::UploadJob>;
 
     async fn inventory(&self) -> anyhow::Result<Inventory>;
+
+    async fn initiate_retrieval_job(
+        &self,
+        archive: &ArchiveDescription,
+        params: Self::RetrievalParameters,
+    ) -> anyhow::Result<Self::RetrievalJob>;
 }
 
 #[cfg(test)]

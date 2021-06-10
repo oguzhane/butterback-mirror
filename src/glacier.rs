@@ -1,6 +1,10 @@
+use std::str::FromStr;
+
+use futures::Stream;
 use rusoto_core::Region;
 use rusoto_glacier::{
-    AbortMultipartUploadInput, DescribeJobInput, GetJobOutputInput, Glacier, JobParameters,
+    AbortMultipartUploadInput, DescribeJobInput, GetJobOutputInput, Glacier, InitiateJobInput,
+    JobParameters,
 };
 use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipartPartInput};
 
@@ -56,9 +60,74 @@ impl From<GlacierArchiveDescription> for ArchiveDescription {
     }
 }
 
+impl FromStr for GlacierArchiveDescription {
+    type Err = serde_json::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        serde_json::from_str(s)
+    }
+}
+
+#[derive(Debug, structopt::StructOpt)]
+pub enum GlacierRetrievalTier {
+    Expedited,
+    Standard,
+    Bulk,
+}
+
+impl std::fmt::Display for GlacierRetrievalTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GlacierRetrievalTier::Expedited => write!(f, "Expedited"),
+            GlacierRetrievalTier::Standard => write!(f, "Standard"),
+            GlacierRetrievalTier::Bulk => write!(f, "Bulk"),
+        }
+    }
+}
+
+impl Default for GlacierRetrievalTier {
+    fn default() -> Self {
+        GlacierRetrievalTier::Standard
+    }
+}
+
+#[derive(Default)]
+pub struct GlacierRetrievalParameters {
+    pub tier: GlacierRetrievalTier,
+}
+
+async fn wait_for_job(
+    client: &GlacierClient,
+    account_id: &str,
+    vault_name: &str,
+    job_id: &str,
+) -> anyhow::Result<()> {
+    let describe = DescribeJobInput {
+        account_id: account_id.to_string(),
+        job_id: job_id.to_string(),
+        vault_name: vault_name.to_string(),
+    };
+    let res = loop {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let res = client.describe_job(describe.clone()).await?;
+        println!("Progress: {:?}", res);
+        if res.completed == Some(true) {
+            break res;
+        }
+    };
+
+    if res.status_code.as_deref() != Some("Succeeded") {
+        anyhow::bail!("Could not receive inventory: {:?}", res.status_message);
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl CloudTarget for GlacierVault {
     type UploadJob = GlacierUploadJob;
+    type RetrievalJob = GlacierRetrievalJob;
+    type RetrievalParameters = GlacierRetrievalParameters;
+
     async fn initiate_upload_job(
         &self,
         description: JobDescription,
@@ -118,24 +187,13 @@ impl CloudTarget for GlacierVault {
         println!("Started inventory job: {:?}", job);
         println!("Will poll progress every 60 s");
 
-        let res = loop {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            let res = client
-                .describe_job(DescribeJobInput {
-                    account_id: self.account_id.clone(),
-                    job_id: job.job_id.clone().unwrap(),
-                    vault_name: self.vault_name.clone(),
-                })
-                .await?;
-            println!("Progress: {:?}", res);
-            if res.completed == Some(true) {
-                break res;
-            }
-        };
-
-        if res.status_code.as_deref() != Some("Succeeded") {
-            anyhow::bail!("Could not receive inventory: {:?}", res.status_message);
-        }
+        wait_for_job(
+            &client,
+            &self.account_id,
+            &self.vault_name,
+            job.job_id.as_deref().unwrap(),
+        )
+        .await?;
 
         let output = client
             .get_job_output(GetJobOutputInput {
@@ -171,6 +229,94 @@ impl CloudTarget for GlacierVault {
             .collect();
         Ok(inventory)
     }
+
+    async fn initiate_retrieval_job(
+        &self,
+        archive: &ArchiveDescription,
+        params: Self::RetrievalParameters,
+    ) -> anyhow::Result<Self::RetrievalJob> {
+        let job_metadata: GlacierArchiveDescription = archive.metadata.parse()?;
+        let job_param = InitiateJobInput {
+            account_id: self.account_id.clone(),
+            job_parameters: Some(JobParameters {
+                archive_id: Some(job_metadata.archive_id),
+                description: None,
+                format: None,
+                inventory_retrieval_parameters: None,
+                output_location: None,
+                retrieval_byte_range: None,
+                sns_topic: None,
+                select_parameters: None,
+                tier: Some(params.tier.to_string()),
+                type_: Some("archive-retrieval".into()),
+            }),
+            vault_name: self.vault_name.clone(),
+        };
+
+        let client = GlacierClient::new(self.region.clone());
+        let job = client.initiate_job(job_param).await?;
+
+        wait_for_job(
+            &client,
+            &self.account_id,
+            &self.vault_name,
+            job.job_id.as_deref().unwrap(),
+        )
+        .await?;
+
+        Ok(GlacierRetrievalJob {
+            client,
+            account_id: self.account_id.clone(),
+            vault_name: self.vault_name.clone(),
+
+            job_id: job.job_id.unwrap(),
+
+            current_offset: 0,
+            expected_length: job_metadata.size,
+        })
+    }
+}
+
+#[must_use = "A job is not retrieved unless streamed with `into_blocks()`"]
+pub struct GlacierRetrievalJob {
+    client: GlacierClient,
+    account_id: String,
+    vault_name: String,
+
+    job_id: String,
+
+    current_offset: usize,
+    expected_length: usize,
+    // complete_checksum: StreamingTreeHasher,
+    // total_uploaded: usize,
+}
+
+impl GlacierRetrievalJob {
+    pub fn into_blocks(self) -> impl Stream<Item = std::io::Result<bytes::Bytes>> + Unpin {
+        Box::pin(futures::stream::try_unfold(self, |mut state| async {
+            let max_len = std::cmp::min(state.expected_length - state.current_offset, CHUNK_SIZE);
+            if max_len == 0 {
+                return Ok(None);
+            }
+            let output = state
+                .client
+                .get_job_output(GetJobOutputInput {
+                    account_id: state.account_id.clone(),
+                    job_id: state.job_id.clone(),
+                    range: Some(format!(
+                        "bytes={}-{}",
+                        state.current_offset,
+                        state.current_offset + max_len - 1 // last byte *index*, inclusive.
+                    )),
+                    vault_name: state.vault_name.clone(),
+                })
+                .await
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
+            let body = output.body.unwrap();
+            state.current_offset += body.len();
+            Ok(Some((body, state)))
+        }))
+    }
 }
 
 #[must_use = "Either call finalize() or clean_up()"]
@@ -190,7 +336,7 @@ pub struct GlacierUploadJob {
 }
 
 impl GlacierUploadJob {
-    pub async fn upload_block(&mut self) -> anyhow::Result<()> {
+    async fn upload_block(&mut self) -> anyhow::Result<()> {
         self.complete_checksum.write(&self.block);
 
         log::debug!("Will write {} bytes", self.block.len());

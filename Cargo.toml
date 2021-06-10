@@ -25,6 +25,7 @@ dotenv = "0.15"
 
 futures = "0.3"
 tokio = { version ="1.6", features=["signal"] }
+tokio-util = { version = "0.6", features = ["io"] }
 backoff = { version = "0.3", features=["futures", "tokio"] }
 
 rusoto_core = "0.46.0"

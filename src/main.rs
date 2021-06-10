@@ -1,8 +1,12 @@
 use anyhow::Result;
+use glacier::GlacierRetrievalTier;
 use std::path::PathBuf;
 use structopt::StructOpt;
 
-use crate::backup::{CloudTarget, Inventory, JobDescription};
+use crate::{
+    backup::{CloudTarget, Inventory, JobDescription},
+    glacier::GlacierRetrievalParameters,
+};
 
 pub mod backup;
 pub mod btrfs;
@@ -14,7 +18,7 @@ mod retry;
 #[derive(Debug, StructOpt)]
 pub enum Opt {
     Backup(BackupCommand),
-    Restore,
+    Restore(RestoreCommand),
     KeyGen(KeyGenCommand),
     /// Recreate inventory file from the cloud provider.
     ///
@@ -22,6 +26,37 @@ pub enum Opt {
     ScanInventory(InventoryScanCommand),
     /// Pretty-prints the current back-up inventory
     Inventory(ShowInventoryCommand),
+}
+
+#[derive(Debug, structopt::StructOpt)]
+pub struct RestoreCommand {
+    /// The path where to read the inventory.
+    #[structopt(short, long, default_value = "inventory.yaml")]
+    pub inventory: PathBuf,
+
+    /// The path where to read the inventory.
+    #[structopt(short, long)]
+    pub subvolume: PathBuf,
+
+    /// The path to the private key that should decrypt this backup
+    #[structopt(short, long)]
+    pub key: PathBuf,
+
+    /// Name of the AWS region to download from
+    #[structopt(short, long)]
+    pub region: String,
+
+    /// Name of the Glacier Vault to download from
+    #[structopt(short, long)]
+    pub vault: String,
+
+    /// Expedited retrieval mode (costly), instead of standard.
+    #[structopt(short, long, conflicts_with("bulk"))]
+    pub expedited: bool,
+
+    /// Bulk retrieval mode (cheaper), instead of standard.
+    #[structopt(short, long, conflicts_with("expedited"))]
+    pub bulk: bool,
 }
 
 #[derive(Debug, structopt::StructOpt)]
@@ -235,6 +270,62 @@ impl BackupCommand {
     }
 }
 
+impl RestoreCommand {
+    async fn run(self) -> Result<()> {
+        let Self {
+            subvolume,
+            key,
+            region,
+            vault,
+            inventory: inventory_path,
+            expedited,
+            bulk,
+        } = self;
+
+        let key = crypto::PrivateKey::load_from(&key)?;
+
+        // Read inventory file
+        let inventory = Inventory::load(&inventory_path)?;
+
+        let glacier = glacier::GlacierVault::vault(region.parse()?, vault);
+        let mut entries: Vec<_> = inventory.backups_for(&subvolume).collect();
+        // XXX this is probably not needed
+        entries.sort_by_key(|b| b.archive.date);
+        let entry = entries
+            .last()
+            .ok_or_else(|| anyhow::format_err!("No backups for {}", subvolume.display()))?;
+        println!(
+            "Most recent back-up for {} is from {}",
+            subvolume.display(),
+            entry.archive.date
+        );
+
+        let mut subvolume = btrfs::BtrfsSubvolumeWriteJob::write_to_subvolume(&subvolume)?;
+
+        let job = glacier
+            .initiate_retrieval_job(
+                &entry.archive,
+                GlacierRetrievalParameters {
+                    tier: if expedited {
+                        GlacierRetrievalTier::Expedited
+                    } else if bulk {
+                        GlacierRetrievalTier::Bulk
+                    } else {
+                        GlacierRetrievalTier::default()
+                    },
+                },
+            )
+            .await?;
+
+        let stream = tokio_util::io::StreamReader::new(job.into_blocks());
+        let opened_stream = crypto::BackupStreamOpener::from_source_and_key(stream, key);
+        let mut opened_stream = tokio::io::BufReader::new(opened_stream);
+        tokio::io::copy_buf(&mut opened_stream, &mut subvolume).await?;
+
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     dotenv::dotenv().ok();
@@ -243,7 +334,7 @@ async fn main() -> Result<()> {
     let opt = Opt::from_args();
     match opt {
         Opt::Backup(cmd) => cmd.run().await?,
-        Opt::Restore => todo!(),
+        Opt::Restore(cmd) => cmd.run().await?,
         Opt::KeyGen(cmd) => cmd.run().await?,
         Opt::ScanInventory(cmd) => cmd.run().await?,
         Opt::Inventory(cmd) => cmd.run().await?,
