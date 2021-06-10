@@ -1,5 +1,11 @@
-use std::{fmt::Display, path::Path, str::FromStr};
+use std::{
+    fmt::Display,
+    iter::FromIterator,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
+use itertools::Itertools;
 use tokio::io::AsyncRead;
 
 pub trait BackupSource: AsyncRead {}
@@ -13,7 +19,35 @@ pub enum BackupJobKind {
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Inventory {
-    pub inventory: Vec<(ArchiveDescription, JobDescription)>,
+    inventory: Vec<InventoryEntry>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct InventoryEntry {
+    pub archive: ArchiveDescription,
+    pub job: JobDescription,
+}
+
+impl Ord for InventoryEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (&self.job.volume, &self.archive.date).cmp(&(&other.job.volume, &other.archive.date))
+    }
+}
+
+impl PartialOrd for InventoryEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl FromIterator<InventoryEntry> for Inventory {
+    fn from_iter<T: IntoIterator<Item = InventoryEntry>>(iter: T) -> Self {
+        let mut inventory = Inventory {
+            inventory: iter.into_iter().collect(),
+        };
+        inventory.inventory.sort();
+        inventory
+    }
 }
 
 impl Inventory {
@@ -23,9 +57,47 @@ impl Inventory {
         Ok(())
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.inventory.is_empty()
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let f = std::fs::File::open(path)?;
-        Ok(serde_yaml::from_reader(f)?)
+        let mut s: Self = serde_yaml::from_reader(f)?;
+        s.inventory.sort();
+        Ok(s)
+    }
+
+    pub fn volumes(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.inventory
+            // #[feature(slice_group_by)] #80552 ?
+            .iter()
+            .map(|entry| PathBuf::from(&entry.job.volume))
+            .unique()
+    }
+
+    pub fn push(&mut self, desc: ArchiveDescription) -> anyhow::Result<()> {
+        let job_desc: JobDescription = desc.description.parse()?;
+        let entry = InventoryEntry {
+            archive: desc,
+            job: job_desc,
+        };
+        match self.inventory.binary_search(&entry) {
+            Ok(_i) => anyhow::bail!("Duplicate inventory entry"),
+            Err(i) => {
+                self.inventory.insert(i, entry);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn backups_for<'s>(
+        &'s self,
+        subvolume: &'s Path,
+    ) -> impl Iterator<Item = &InventoryEntry> + 's {
+        self.inventory
+            .iter()
+            .filter(move |entry| Path::new(&entry.job.volume) == subvolume)
     }
 }
 

@@ -4,7 +4,7 @@ use rusoto_glacier::{
 };
 use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipartPartInput};
 
-use crate::backup::{ArchiveDescription, CloudTarget, JobDescription};
+use crate::backup::{ArchiveDescription, CloudTarget, InventoryEntry, JobDescription};
 
 // 128MB chunks
 const CHUNK_SIZE: usize = 128 * 1024 * 1024;
@@ -150,7 +150,7 @@ impl CloudTarget for GlacierVault {
 
         let vault_inventory: GlacierVaultInventory = serde_json::from_str(s)?;
         println!("Vault inventory: {}", vault_inventory.inventory_date);
-        let inventory = vault_inventory
+        let inventory: crate::backup::Inventory = vault_inventory
             .archive_list
             .into_iter()
             .filter_map(|desc| {
@@ -166,10 +166,10 @@ impl CloudTarget for GlacierVault {
                         return None;
                     }
                 };
-                Some((desc, job))
+                Some(InventoryEntry { archive: desc, job })
             })
             .collect();
-        Ok(crate::backup::Inventory { inventory })
+        Ok(inventory)
     }
 }
 

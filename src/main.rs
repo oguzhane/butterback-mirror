@@ -1,6 +1,4 @@
 use anyhow::Result;
-use backup::BackupJobKind;
-use itertools::Itertools;
 use std::path::PathBuf;
 use structopt::StructOpt;
 
@@ -36,23 +34,17 @@ pub struct ShowInventoryCommand {
 impl ShowInventoryCommand {
     pub async fn run(self) -> anyhow::Result<()> {
         let Self { inventory } = self;
-        let mut inventory = Inventory::load(&inventory)?;
-        inventory
-            .inventory
-            .sort_by_key(|x| (x.1.volume.clone(), x.0.date));
-        let full_backups = inventory
-            .inventory
-            .iter()
-            .filter(|b| b.1.kind == BackupJobKind::Full);
+        let inventory = Inventory::load(&inventory)?;
 
-        if inventory.inventory.is_empty() {
+        if inventory.is_empty() {
             println!("No backups in inventory.  Try scanning the inventory with `butterback scan-inventory`");
         }
 
-        for (volume, backups) in &full_backups.group_by(|x| &x.1.volume) {
-            println!("Backups for volume {}", volume);
+        for volume in inventory.volumes() {
+            let backups = inventory.backups_for(&volume);
+            println!("Backups for volume {}", volume.display());
             let mut total = 0;
-            for (archive, _job) in backups {
+            for crate::backup::InventoryEntry { archive, job: _ } in backups {
                 let glacier_metadata: Option<glacier::GlacierArchiveDescription> =
                     serde_json::from_str(&archive.metadata).ok();
                 if let Some(glacier_metadata) = glacier_metadata {
@@ -236,8 +228,7 @@ impl BackupCommand {
 
         // Update inventory file
         let mut inventory = Inventory::load(&inventory_path)?;
-        let job_desc = desc.description.parse()?;
-        inventory.inventory.push((desc, job_desc));
+        inventory.push(desc)?;
         inventory.write(&inventory_path)?;
 
         Ok(())
