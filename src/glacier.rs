@@ -374,20 +374,22 @@ impl GlacierRetrievalJob {
         if max_len == 0 {
             return Ok(None);
         }
-        let output = self
-            .client
-            .get_job_output(GetJobOutputInput {
-                account_id: self.account_id.clone(),
-                job_id: self.job_id.clone(),
-                range: Some(format!(
-                    "bytes={}-{}",
-                    self.current_offset,
-                    self.current_offset + max_len - 1 // last byte *index*, inclusive.
-                )),
-                vault_name: self.vault_name.clone(),
-            })
-            .await
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
+        let output = crate::retry::handle_dispatch_error(|| async {
+            self.client
+                .get_job_output(GetJobOutputInput {
+                    account_id: self.account_id.clone(),
+                    job_id: self.job_id.clone(),
+                    range: Some(format!(
+                        "bytes={}-{}",
+                        self.current_offset,
+                        self.current_offset + max_len - 1 // last byte *index*, inclusive.
+                    )),
+                    vault_name: self.vault_name.clone(),
+                })
+                .await
+        })
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
         let body = output.body.unwrap();
         assert_eq!(body.len(), max_len);
         if let Some(range) = output.content_range {
