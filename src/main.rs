@@ -275,7 +275,7 @@ impl BackupCommand {
         let desc = upload_job.finalize().await?;
 
         // Update inventory file
-        let mut inventory = Inventory::load(&inventory_path)?;
+        let mut inventory = Inventory::load(&inventory_path).unwrap_or_default();
         inventory.push(desc)?;
         inventory.write(&inventory_path)?;
 
