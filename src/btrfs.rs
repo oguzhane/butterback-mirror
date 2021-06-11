@@ -140,13 +140,20 @@ impl BtrfsSubvolumeWriteJob {
             Err(e) => Poll::Ready(Err(e.into())),
         }
     }
+
+    pub async fn close(mut self) -> anyhow::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        self.flush().await?;
+        drop(self.btrfs_receive_stdin);
+
+        let status = self.btrfs_receive_command.wait().await?;
+        if !status.success() {
+            // Process exited. Badly.
+            Err(BtrfsError::Unknown(status).into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl crate::backup::BackupSink for BtrfsSubvolumeWriteJob {}
-
-impl Drop for BtrfsSubvolumeWriteJob {
-    fn drop(&mut self) {
-        // Best effort kill
-        self.btrfs_receive_command.start_kill().ok();
-    }
-}

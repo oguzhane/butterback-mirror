@@ -330,6 +330,8 @@ impl RestoreCommand {
         let mut opened_stream = tokio::io::BufReader::new(opened_stream);
         tokio::io::copy_buf(&mut opened_stream, &mut subvolume).await?;
 
+        subvolume.close().await?;
+
         Ok(())
     }
 }
