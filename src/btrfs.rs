@@ -65,8 +65,6 @@ impl BtrfsSubvolumeReadJob {
     }
 }
 
-impl crate::backup::BackupSource for BtrfsSubvolumeReadJob {}
-
 impl Drop for BtrfsSubvolumeReadJob {
     fn drop(&mut self) {
         // Best effort kill
@@ -155,5 +153,3 @@ impl BtrfsSubvolumeWriteJob {
         }
     }
 }
-
-impl crate::backup::BackupSink for BtrfsSubvolumeWriteJob {}

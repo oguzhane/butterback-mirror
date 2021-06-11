@@ -6,10 +6,6 @@ use std::{
 };
 
 use itertools::Itertools;
-use tokio::io::AsyncRead;
-
-pub trait BackupSource: AsyncRead {}
-pub trait BackupSink /* : AsyncWrite */ {}
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub enum BackupJobKind {

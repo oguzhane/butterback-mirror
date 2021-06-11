@@ -1,4 +1,5 @@
 use anyhow::Result;
+use async_compression::tokio::bufread::{ZstdDecoder, ZstdEncoder};
 use glacier::GlacierRetrievalTier;
 use std::path::PathBuf;
 use structopt::StructOpt;
@@ -236,7 +237,9 @@ impl BackupCommand {
         let key = crypto::PublicKey::load_from(&key)?;
 
         let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume.clone())?;
-        let mut encrypted_stream = crypto::BackupStreamSealer::from_source_and_key(read_job, &key);
+        let compressed_stream = ZstdEncoder::new(tokio::io::BufReader::new(read_job));
+        let mut encrypted_stream =
+            crypto::BackupStreamSealer::from_source_and_key(compressed_stream, &key);
 
         let glacier = glacier::GlacierVault::vault(region.parse()?, vault);
         let mut upload_job = glacier
@@ -339,8 +342,10 @@ impl RestoreCommand {
         let opened_stream = crypto::BackupStreamOpener::from_source_and_key(stream, key);
         // 2 MB buffered reading.  This way, if `btrfs` can follow network speed, there's
         // always something downloading.
-        let mut opened_stream = tokio::io::BufReader::with_capacity(2 * 1024 * 1024, opened_stream);
-        tokio::io::copy_buf(&mut opened_stream, &mut subvolume).await?;
+        let opened_stream = tokio::io::BufReader::with_capacity(2 * 1024 * 1024, opened_stream);
+        let decompressed_stream = ZstdDecoder::new(opened_stream);
+        let mut decompressed_stream = tokio::io::BufReader::new(decompressed_stream);
+        tokio::io::copy_buf(&mut decompressed_stream, &mut subvolume).await?;
 
         subvolume.close().await?;
 

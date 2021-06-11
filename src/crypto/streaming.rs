@@ -7,7 +7,6 @@ use tokio::io::ReadBuf;
 
 use super::{generate_keypair, PrivateKey, PublicKey};
 
-use crate::backup::BackupSource;
 const BLOCK_SIZE: usize = 1024 * 1024; // 1MB
 
 pub struct BackupStreamSealer<T> {
@@ -22,7 +21,7 @@ pub struct BackupStreamSealer<T> {
 
     written_to_sink: Option<usize>,
 }
-impl<T: BackupSource> BackupStreamSealer<T> {
+impl<T: AsyncRead> BackupStreamSealer<T> {
     pub fn from_source_and_key(source: T, key: &PublicKey) -> Self {
         let (ephemeral_public, ephemeral_private) = generate_keypair();
 
@@ -53,7 +52,7 @@ impl<T: BackupSource> BackupStreamSealer<T> {
     }
 }
 
-impl<T: BackupSource> AsyncRead for BackupStreamSealer<T>
+impl<T: AsyncRead> AsyncRead for BackupStreamSealer<T>
 where
     Self: Unpin,
     T: Unpin,
