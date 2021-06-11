@@ -12,6 +12,8 @@ use crate::backup::{ArchiveDescription, CloudTarget, InventoryEntry, JobDescript
 
 // 128MB chunks
 const CHUNK_SIZE: usize = 128 * 1024 * 1024;
+// 1MB chunks
+const DOWNLOAD_CHUNK_SIZE: usize = 1024 * 1024;
 
 pub struct GlacierVault {
     account_id: String,
@@ -365,7 +367,10 @@ impl GlacierRetrievalJob {
     }
 
     pub async fn next_block(&mut self) -> std::io::Result<Option<bytes::Bytes>> {
-        let max_len = std::cmp::min(self.expected_length - self.current_offset, CHUNK_SIZE);
+        let max_len = std::cmp::min(
+            self.expected_length - self.current_offset,
+            DOWNLOAD_CHUNK_SIZE,
+        );
         if max_len == 0 {
             return Ok(None);
         }
@@ -387,17 +392,22 @@ impl GlacierRetrievalJob {
         if let Some(range) = output.content_range {
             log::trace!("Downloaded range {}", range);
             // bytes 0-500
-            let mut range = range.split(|x| x == ' ' || x == '-');
+            let mut range = range.split(|x| x == ' ' || x == '-' || x == '/');
             // XXX We might want to make all of these soft-fails.
             assert_eq!(range.next(), Some("bytes"));
             let offset: usize = range
                 .next()
-                .expect("three part range")
+                .expect("four part range")
                 .parse()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             let end: usize = range
                 .next()
-                .expect("three part range")
+                .expect("four part range")
+                .parse()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let _total: usize = range
+                .next()
+                .expect("four part range")
                 .parse()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             if self.current_offset != offset || self.current_offset + max_len - 1 != end {
