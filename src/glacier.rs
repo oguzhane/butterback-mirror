@@ -4,7 +4,7 @@ use futures::Stream;
 use rusoto_core::Region;
 use rusoto_glacier::{
     AbortMultipartUploadInput, DescribeJobInput, GetJobOutputInput, Glacier, InitiateJobInput,
-    JobParameters,
+    JobParameters, ListJobsInput,
 };
 use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipartPartInput};
 
@@ -228,6 +228,69 @@ impl CloudTarget for GlacierVault {
             })
             .collect();
         Ok(inventory)
+    }
+
+    async fn continue_job(
+        &self,
+        archive: &ArchiveDescription,
+    ) -> anyhow::Result<Option<Self::RetrievalJob>> {
+        let job_metadata: GlacierArchiveDescription = archive.metadata.parse()?;
+        let client = GlacierClient::new(self.region.clone());
+        let jobs = client
+            .list_jobs(ListJobsInput {
+                account_id: self.account_id.clone(),
+                completed: None,
+                limit: None,
+                marker: None,
+                statuscode: None,
+                vault_name: self.vault_name.clone(),
+            })
+            .await?;
+
+        for job in jobs.job_list.expect("non-empty list") {
+            if job.action.unwrap() != "ArchiveRetrieval" {
+                log::trace!("Skipping non-archive-retrieval job");
+                continue;
+            }
+            if job.archive_id.unwrap() != job_metadata.archive_id {
+                log::trace!("Skipping job with different archive id");
+                continue;
+            }
+            if job.retrieval_byte_range.is_some()
+                && job.retrieval_byte_range.as_ref().unwrap()
+                    != &format!("0-{}", job.archive_size_in_bytes.unwrap() - 1)
+            {
+                assert_eq!(
+                    job.archive_size_in_bytes.unwrap() as usize,
+                    job_metadata.size,
+                    "AWS returns different archive size compared to inventory"
+                );
+                log::warn!("Skipping job with incomplete retrieval");
+                continue;
+            }
+
+            // XXX if not yet complete {
+            wait_for_job(
+                &client,
+                &self.account_id,
+                &self.vault_name,
+                job.job_id.as_deref().unwrap(),
+            )
+            .await?;
+            // }
+
+            return Ok(Some(GlacierRetrievalJob {
+                client,
+                account_id: self.account_id.clone(),
+                vault_name: self.vault_name.clone(),
+
+                job_id: job.job_id.unwrap(),
+
+                current_offset: 0,
+                expected_length: job_metadata.size,
+            }));
+        }
+        Ok(None)
     }
 
     async fn initiate_retrieval_job(
