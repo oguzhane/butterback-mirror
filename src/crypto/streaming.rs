@@ -65,6 +65,8 @@ where
     ) -> std::task::Poll<std::io::Result<()>> {
         if let Some(key) = self.ephemeral_public.take() {
             buf.put_slice(&key.to_bytes());
+            log::trace!("Writing public key {:?}", &key.to_bytes());
+            return std::task::Poll::Ready(Ok(()));
         }
 
         // Heh.  If I directly use &mut self.source, borrowcheck hates me.
