@@ -271,15 +271,15 @@ impl CloudTarget for GlacierVault {
                 continue;
             }
 
-            // XXX if not yet complete {
-            wait_for_job(
-                &client,
-                &self.account_id,
-                &self.vault_name,
-                job.job_id.as_deref().unwrap(),
-            )
-            .await?;
-            // }
+            if job.status_code.as_deref() != Some("Succeeded") {
+                wait_for_job(
+                    &client,
+                    &self.account_id,
+                    &self.vault_name,
+                    job.job_id.as_deref().unwrap(),
+                )
+                .await?;
+            }
 
             return Ok(Some(GlacierRetrievalJob {
                 client,
