@@ -327,7 +327,9 @@ impl RestoreCommand {
 
         let stream = tokio_util::io::StreamReader::new(job.into_blocks());
         let opened_stream = crypto::BackupStreamOpener::from_source_and_key(stream, key);
-        let mut opened_stream = tokio::io::BufReader::new(opened_stream);
+        // 2 MB buffered reading.  This way, if `btrfs` can follow network speed, there's
+        // always something downloading.
+        let mut opened_stream = tokio::io::BufReader::with_capacity(2 * 1024 * 1024, opened_stream);
         tokio::io::copy_buf(&mut opened_stream, &mut subvolume).await?;
 
         subvolume.close().await?;
