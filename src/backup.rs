@@ -151,6 +151,12 @@ pub trait CloudTarget {
 
     async fn inventory(&self) -> anyhow::Result<Inventory>;
 
+    async fn continue_job(
+        &self,
+        _archive: &ArchiveDescription,
+    ) -> anyhow::Result<Option<Self::RetrievalJob>> {
+        Ok(None)
+    }
     async fn initiate_retrieval_job(
         &self,
         archive: &ArchiveDescription,

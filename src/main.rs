@@ -302,20 +302,25 @@ impl RestoreCommand {
 
         let mut subvolume = btrfs::BtrfsSubvolumeWriteJob::write_to_subvolume(&subvolume)?;
 
-        let job = glacier
-            .initiate_retrieval_job(
-                &entry.archive,
-                GlacierRetrievalParameters {
-                    tier: if expedited {
-                        GlacierRetrievalTier::Expedited
-                    } else if bulk {
-                        GlacierRetrievalTier::Bulk
-                    } else {
-                        GlacierRetrievalTier::default()
-                    },
-                },
-            )
-            .await?;
+        let job = match glacier.continue_job(&entry.archive).await? {
+            Some(job) => job,
+            None => {
+                glacier
+                    .initiate_retrieval_job(
+                        &entry.archive,
+                        GlacierRetrievalParameters {
+                            tier: if expedited {
+                                GlacierRetrievalTier::Expedited
+                            } else if bulk {
+                                GlacierRetrievalTier::Bulk
+                            } else {
+                                GlacierRetrievalTier::default()
+                            },
+                        },
+                    )
+                    .await?
+            }
+        };
 
         let stream = tokio_util::io::StreamReader::new(job.into_blocks());
         let opened_stream = crypto::BackupStreamOpener::from_source_and_key(stream, key);
