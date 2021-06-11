@@ -389,6 +389,7 @@ impl GlacierRetrievalJob {
             .await
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
         let body = output.body.unwrap();
+        assert_eq!(body.len(), max_len);
         if let Some(range) = output.content_range {
             log::trace!("Downloaded range {}", range);
             // bytes 0-500
@@ -420,6 +421,12 @@ impl GlacierRetrievalJob {
                 );
             }
         }
+        if let Some(aws_hash) = output.checksum {
+            log::trace!("Validating tree hash");
+            let hash = tree_hash(&body);
+            assert_eq!(hash, aws_hash);
+        }
+
         self.current_offset += body.len();
         Ok(Some(body))
     }
