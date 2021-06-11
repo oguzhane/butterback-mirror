@@ -295,7 +295,7 @@ mod tests {
     }
 
     impl BackupSource for MockSource {}
-    impl BackupSink for MockSource {}
+    // impl BackupSink for MockSource {}
     impl AsyncRead for MockSource {
         fn poll_read(
             mut self: std::pin::Pin<&mut Self>,
