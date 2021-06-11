@@ -202,6 +202,7 @@ where
             futures::ready!(std::pin::Pin::new(&mut self.source).poll_read(cx, &mut input_buf))?;
             assert!(input_buf.filled().len() == 32, "Can't partially read pubk");
             // Read 32 bytes and do the key ex
+            log::trace!("Decoding public key {:?}", pubk);
             self.ephemeral_public = Some(PublicKey::from_bytes(pubk).map_err(|e| {
                 let e = anyhow::format_err!("Invalid ephemeral public key ({})", e);
                 std::io::Error::new(std::io::ErrorKind::InvalidData, e)
@@ -245,6 +246,8 @@ where
                 // EOF, return without touching the buffer.
                 return std::task::Poll::Ready(Ok(()));
             }
+
+            log::debug!("Decrypting block {}", block);
 
             // Decrypt buffer
             let mut nonce = [0u8; 12];

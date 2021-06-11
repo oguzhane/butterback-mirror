@@ -273,7 +273,7 @@ impl BackupCommand {
 impl RestoreCommand {
     async fn run(self) -> Result<()> {
         let Self {
-            subvolume,
+            subvolume: subvolume_path,
             key,
             region,
             vault,
@@ -288,19 +288,19 @@ impl RestoreCommand {
         let inventory = Inventory::load(&inventory_path)?;
 
         let glacier = glacier::GlacierVault::vault(region.parse()?, vault);
-        let mut entries: Vec<_> = inventory.backups_for(&subvolume).collect();
+        let mut entries: Vec<_> = inventory.backups_for(&subvolume_path).collect();
         // XXX this is probably not needed
         entries.sort_by_key(|b| b.archive.date);
         let entry = entries
             .last()
-            .ok_or_else(|| anyhow::format_err!("No backups for {}", subvolume.display()))?;
+            .ok_or_else(|| anyhow::format_err!("No backups for {}", subvolume_path.display()))?;
         println!(
             "Most recent back-up for {} is from {}",
-            subvolume.display(),
+            subvolume_path.display(),
             entry.archive.date
         );
 
-        let mut subvolume = btrfs::BtrfsSubvolumeWriteJob::write_to_subvolume(&subvolume)?;
+        let mut subvolume = btrfs::BtrfsSubvolumeWriteJob::write_to_subvolume(&subvolume_path)?;
 
         let job = match glacier.continue_job(&entry.archive).await? {
             Some(job) => {
@@ -331,6 +331,8 @@ impl RestoreCommand {
         tokio::io::copy_buf(&mut opened_stream, &mut subvolume).await?;
 
         subvolume.close().await?;
+
+        log::info!("Recovered {}", subvolume_path.display());
 
         Ok(())
     }
