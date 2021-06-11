@@ -303,7 +303,10 @@ impl RestoreCommand {
         let mut subvolume = btrfs::BtrfsSubvolumeWriteJob::write_to_subvolume(&subvolume)?;
 
         let job = match glacier.continue_job(&entry.archive).await? {
-            Some(job) => job,
+            Some(job) => {
+                log::info!("Continuing existing retrieval job");
+                job
+            }
             None => {
                 glacier
                     .initiate_retrieval_job(
