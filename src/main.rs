@@ -75,10 +75,11 @@ impl ShowInventoryCommand {
             println!("No backups in inventory.  Try scanning the inventory with `butterback scan-inventory`");
         }
 
+        let mut total = 0;
         for volume in inventory.volumes() {
             let backups = inventory.backups_for(&volume);
             println!("Backups for volume {}", volume.display());
-            let mut total = 0;
+            let mut subtotal = 0;
             for crate::backup::InventoryEntry { archive, job: _ } in backups {
                 let glacier_metadata: Option<glacier::GlacierArchiveDescription> =
                     serde_json::from_str(&archive.metadata).ok();
@@ -88,15 +89,24 @@ impl ShowInventoryCommand {
                         archive.date,
                         glacier_metadata.size / 1024 / 1024
                     );
-                    total += glacier_metadata.size;
+                    subtotal += glacier_metadata.size;
                 }
             }
             println!(
-                "└────>  Total accumulated archive size: {} bytes ({} MB)",
-                total,
-                total / 1024 / 1024
+                "└────>  Total accumulated archive size for {}: {} bytes ({} MB)",
+                volume.display(),
+                subtotal,
+                subtotal / 1024 / 1024
             );
+            total += subtotal;
         }
+
+        println!();
+        println!(
+            "Total accumulated archive size: {} bytes ({} MB)",
+            total,
+            total / 1024 / 1024
+        );
 
         Ok(())
     }
