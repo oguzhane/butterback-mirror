@@ -294,28 +294,61 @@ pub struct GlacierRetrievalJob {
 impl GlacierRetrievalJob {
     pub fn into_blocks(self) -> impl Stream<Item = std::io::Result<bytes::Bytes>> + Unpin {
         Box::pin(futures::stream::try_unfold(self, |mut state| async {
-            let max_len = std::cmp::min(state.expected_length - state.current_offset, CHUNK_SIZE);
-            if max_len == 0 {
-                return Ok(None);
+            match state.next_block().await? {
+                Some(body) => Ok(Some((body, state))),
+                None => Ok(None),
             }
-            let output = state
-                .client
-                .get_job_output(GetJobOutputInput {
-                    account_id: state.account_id.clone(),
-                    job_id: state.job_id.clone(),
-                    range: Some(format!(
-                        "bytes={}-{}",
-                        state.current_offset,
-                        state.current_offset + max_len - 1 // last byte *index*, inclusive.
-                    )),
-                    vault_name: state.vault_name.clone(),
-                })
-                .await
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
-            let body = output.body.unwrap();
-            state.current_offset += body.len();
-            Ok(Some((body, state)))
         }))
+    }
+
+    pub async fn next_block(&mut self) -> std::io::Result<Option<bytes::Bytes>> {
+        let max_len = std::cmp::min(self.expected_length - self.current_offset, CHUNK_SIZE);
+        if max_len == 0 {
+            return Ok(None);
+        }
+        let output = self
+            .client
+            .get_job_output(GetJobOutputInput {
+                account_id: self.account_id.clone(),
+                job_id: self.job_id.clone(),
+                range: Some(format!(
+                    "bytes={}-{}",
+                    self.current_offset,
+                    self.current_offset + max_len - 1 // last byte *index*, inclusive.
+                )),
+                vault_name: self.vault_name.clone(),
+            })
+            .await
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
+        let body = output.body.unwrap();
+        if let Some(range) = output.content_range {
+            log::trace!("Downloaded range {}", range);
+            // bytes 0-500
+            let mut range = range.split(|x| x == ' ' || x == '-');
+            // XXX We might want to make all of these soft-fails.
+            assert_eq!(range.next(), Some("bytes"));
+            let offset: usize = range
+                .next()
+                .expect("three part range")
+                .parse()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let end: usize = range
+                .next()
+                .expect("three part range")
+                .parse()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            if self.current_offset != offset || self.current_offset + max_len - 1 != end {
+                log::warn!(
+                    "Range {}-{} is not matching expected {}-{}",
+                    offset,
+                    end,
+                    self.current_offset,
+                    self.current_offset + max_len - 1 != end
+                );
+            }
+        }
+        self.current_offset += body.len();
+        Ok(Some(body))
     }
 }
 
