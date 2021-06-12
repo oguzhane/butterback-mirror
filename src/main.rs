@@ -155,18 +155,8 @@ pub struct KeyGenCommand {
     pub force: bool,
 }
 
-#[derive(Debug, structopt::StructOpt, PartialEq, Eq)]
-pub enum BackupMode {
-    Full,
-    Incremental,
-}
-
 #[derive(Debug, structopt::StructOpt)]
 pub struct BackupCommand {
-    /// Whether to send incremental backup or not.
-    #[structopt(subcommand)]
-    pub mode: BackupMode,
-
     /// The path to the subvolume
     #[structopt(short, long)]
     pub subvolume: PathBuf,
@@ -183,11 +173,11 @@ pub struct BackupCommand {
     #[structopt(short, long)]
     pub vault: String,
 
-    /// The path to where `butterback` should make volume snapshots
+    /// The path to where `butterback` can keep volume snapshots to compute incremental backups.
     ///
     /// Defaults to `subvolume/.butterback/`
     #[structopt(short, long)]
-    pub temp: Option<PathBuf>,
+    pub snapshots: Option<PathBuf>,
 
     /// The filepath where `butterback` may store its inventory to compute incremental backups
     ///
@@ -227,11 +217,10 @@ impl BackupCommand {
         let Self {
             subvolume,
             key,
-            temp,
+            snapshots,
             region,
             vault,
             inventory: inventory_path,
-            mode,
         } = self;
 
         let key = crypto::PublicKey::load_from(&key)?;
