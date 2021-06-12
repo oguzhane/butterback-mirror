@@ -6,6 +6,7 @@ use structopt::StructOpt;
 
 use crate::{
     backup::{CloudTarget, Inventory, JobDescription},
+    btrfs::BtrfsBackupPlanner,
     glacier::GlacierRetrievalParameters,
 };
 
@@ -184,6 +185,10 @@ pub struct BackupCommand {
     /// Defaults to `inventory.yaml`
     #[structopt(short, long, default_value = "inventory.yaml")]
     pub inventory: PathBuf,
+
+    /// Dry run, only show backup plan.
+    #[structopt(short, long)]
+    pub show_plan: bool,
 }
 
 impl KeyGenCommand {
@@ -221,11 +226,25 @@ impl BackupCommand {
             region,
             vault,
             inventory: inventory_path,
+            show_plan,
         } = self;
+
+        let snapshots = snapshots.unwrap_or_else(|| subvolume.join(".butterback"));
 
         let key = crypto::PublicKey::load_from(&key)?;
 
+        let planner = BtrfsBackupPlanner::for_subvolume(subvolume.clone()).await?;
+        let mut plan = planner.plan().await?;
+        plan.exclude(&snapshots);
+
+        if show_plan {
+            log::info!("--show-plan supplied, not continuing.");
+            // dry run
+            return Ok(());
+        }
+
         let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume.clone())?;
+
         let compressed_stream = ZstdEncoder::new(tokio::io::BufReader::new(read_job));
         let mut encrypted_stream =
             crypto::BackupStreamSealer::from_source_and_key(compressed_stream, &key);

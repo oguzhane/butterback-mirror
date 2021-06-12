@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitStatus;
@@ -12,6 +13,104 @@ pub enum BtrfsError {
     IoError(#[from] std::io::Error),
     #[error("Unknown btrfs read error (btrfs return status {0})")]
     Unknown(ExitStatus),
+    #[error("Supplied argument is not a readable btrfs subvolume (missing permissions?)")]
+    NotASubvolume(PathBuf),
+}
+
+pub struct BtrfsBackupPlanner {
+    root: PathBuf,
+    btrfs_prefix: String,
+}
+
+impl BtrfsBackupPlanner {
+    pub async fn for_subvolume(subvolume: PathBuf) -> Result<BtrfsBackupPlanner, BtrfsError> {
+        let result = Command::new("btrfs")
+            .arg("subvolume")
+            .arg("show")
+            .arg(&subvolume)
+            .output()
+            .await?;
+        if !result.status.success() {
+            return Err(BtrfsError::NotASubvolume(subvolume));
+        }
+
+        let name_regex = regex::Regex::new(r"(?m)^\s*Name:\s*(\S+)\s*$").unwrap();
+        let btrfs_prefix = name_regex
+            .captures(std::str::from_utf8(&result.stdout).expect("UTF-8 output from btrfs"))
+            .unwrap()[1]
+            .to_string();
+
+        log::info!("BTRFS volume name: `{}`", btrfs_prefix);
+
+        Ok(Self {
+            root: subvolume,
+            btrfs_prefix,
+        })
+    }
+
+    /// Returns
+    pub async fn plan(self) -> Result<BtrfsBackupPlan, BtrfsError> {
+        let mut to_snapshot = vec![];
+        let mut to_recurse = VecDeque::from(vec![self]);
+
+        while let Some(Self {
+            root: subvol,
+            btrfs_prefix,
+        }) = to_recurse.pop_front()
+        {
+            to_snapshot.push(subvol.clone());
+            // Get all recursive subvolumes
+            let result = Command::new("btrfs")
+                .arg("subvolume")
+                .arg("list")
+                .arg("-o") // only at this path
+                .arg(&subvol)
+                .output()
+                .await?;
+            if !result.status.success() {
+                log::error!("BTRFS error {}", String::from_utf8_lossy(&result.stdout));
+                return Err(BtrfsError::Unknown(result.status));
+            }
+            // ID 23145 gen 640966 top level 20106 path peertube-storage/.snapshot-20210611_
+            let parser = regex::Regex::new(
+            r"^\s*ID\s+(?P<id>\d+)\s+gen\s+(?P<gen>\d+)\s+top level\s+(?P<toplevel>\d+)\s+path\s+(?P<path>\S+)\s*$",
+        )
+        .unwrap();
+            for line in std::str::from_utf8(&result.stdout).expect("UTF-8").lines() {
+                log::trace!("BTRFS output {}", line);
+                let cap = parser.captures(&line).expect("btrfs output");
+                let sub = cap.name("path").unwrap().as_str();
+                let path = Path::new(sub);
+                let path = path.strip_prefix(&btrfs_prefix).expect("subvolume prefix");
+                let sub = subvol.join(path);
+                log::info!("Recursively found subvolume: {}", sub.display());
+
+                let mut planner = Self::for_subvolume(sub.to_owned()).await?;
+                planner.btrfs_prefix = btrfs_prefix.to_string() + "/" + &planner.btrfs_prefix;
+                to_recurse.push_back(planner);
+            }
+        }
+        // btrfs subvolume list -ro /var/www/peertube/storage/
+        Ok(BtrfsBackupPlan { to_snapshot })
+    }
+}
+
+pub struct BtrfsBackupPlan {
+    /// A vector of subvolumes at PathBuf that should be recursively pseudo-snapshotted.
+    to_snapshot: Vec<PathBuf>,
+}
+
+impl BtrfsBackupPlan {
+    /// Exclude certain path prefix from recursive cloning.
+    ///
+    /// This is useful for instance to exclude the `.butterback` snapshots.
+    pub fn exclude(&mut self, prefix: &Path) -> bool {
+        let l = self.to_snapshot.len();
+        log::trace!("Pre-trim: {:?}", self.to_snapshot);
+        self.to_snapshot.retain(|x| !x.starts_with(prefix));
+        log::trace!("Post-trim: {:?}", self.to_snapshot);
+        l != self.to_snapshot.len()
+    }
 }
 
 pub struct BtrfsSubvolumeReadJob {

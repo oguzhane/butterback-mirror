@@ -144,6 +144,7 @@ dependencies = [
  "itertools",
  "log",
  "rand 0.7.3",
+ "regex",
  "rusoto_core",
  "rusoto_glacier",
  "serde",
