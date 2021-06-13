@@ -232,10 +232,14 @@ impl BackupCommand {
         let snapshots = snapshots.unwrap_or_else(|| subvolume.join(".butterback"));
 
         let key = crypto::PublicKey::load_from(&key)?;
+        let mut inventory = Inventory::load(&inventory_path).unwrap_or_default();
 
         let planner = BtrfsBackupPlanner::for_subvolume(subvolume.clone()).await?;
-        let mut plan = planner.plan().await?;
-        plan.exclude(&snapshots);
+        let mut volumes = planner.list_subvolumes().await?;
+        volumes.exclude(&snapshots);
+
+        let plan = volumes.compute_plan(&inventory)?;
+        log::info!("Backup plan: {}", plan);
 
         if show_plan {
             log::info!("--show-plan supplied, not continuing.");
@@ -254,6 +258,9 @@ impl BackupCommand {
             .initiate_upload_job(JobDescription {
                 volume: subvolume.display().to_string(),
                 kind: backup::BackupJobKind::Full,
+                generation: 0,                                   // XXX
+                local_snapshot: subvolume.display().to_string(), // XXX
+                uuid: String::new(),                             // XXX
             })
             .await?;
         // XXX run cleanup on error
@@ -283,7 +290,6 @@ impl BackupCommand {
         let desc = upload_job.finalize().await?;
 
         // Update inventory file
-        let mut inventory = Inventory::load(&inventory_path).unwrap_or_default();
         inventory.push(desc)?;
         inventory.write(&inventory_path)?;
 

@@ -7,7 +7,7 @@ use std::{
 
 use itertools::Itertools;
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone)]
 pub enum BackupJobKind {
     Full,
     Incremental { parent: String },
@@ -18,7 +18,7 @@ pub struct Inventory {
     inventory: Vec<InventoryEntry>,
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone)]
 pub struct InventoryEntry {
     pub archive: ArchiveDescription,
     pub job: JobDescription,
@@ -97,7 +97,7 @@ impl Inventory {
     }
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone)]
 pub struct ArchiveDescription {
     pub archive_id: String,
     pub description: String,
@@ -105,10 +105,13 @@ pub struct ArchiveDescription {
     pub metadata: String,
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone)]
 pub struct JobDescription {
     pub volume: String,
+    pub local_snapshot: String,
+    pub uuid: String,
     pub kind: BackupJobKind,
+    pub generation: u64,
 }
 
 impl FromStr for JobDescription {

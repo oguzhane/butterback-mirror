@@ -7,6 +7,8 @@ use std::task::Poll;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use crate::backup::{Inventory, InventoryEntry};
+
 #[derive(thiserror::Error, Debug)]
 pub enum BtrfsError {
     #[error("IO error")]
@@ -18,12 +20,21 @@ pub enum BtrfsError {
 }
 
 pub struct BtrfsBackupPlanner {
-    root: PathBuf,
+    root: BtrfsSubvolumeMetadata,
     btrfs_prefix: String,
 }
 
-impl BtrfsBackupPlanner {
-    pub async fn for_subvolume(subvolume: PathBuf) -> Result<BtrfsBackupPlanner, BtrfsError> {
+#[derive(Clone, Debug)]
+pub struct BtrfsSubvolumeMetadata {
+    pub subvolume: PathBuf,
+    pub name: String,
+    pub generation: u64,
+    pub uuid: String,
+    pub parent_uuid: Option<String>,
+}
+
+impl BtrfsSubvolumeMetadata {
+    pub async fn parse(subvolume: PathBuf) -> Result<BtrfsSubvolumeMetadata, BtrfsError> {
         let result = Command::new("btrfs")
             .arg("subvolume")
             .arg("show")
@@ -34,31 +45,52 @@ impl BtrfsBackupPlanner {
             return Err(BtrfsError::NotASubvolume(subvolume));
         }
 
-        let name_regex = regex::Regex::new(r"(?m)^\s*Name:\s*(\S+)\s*$").unwrap();
-        let btrfs_prefix = name_regex
-            .captures(std::str::from_utf8(&result.stdout).expect("UTF-8 output from btrfs"))
-            .unwrap()[1]
-            .to_string();
+        let field = |name: &str| {
+            let expr = r"(?m)^\s*".to_string() + name + r":\s*(\S+)\s*$";
+            let parse = regex::Regex::new(&expr).unwrap();
+            parse
+                .captures(std::str::from_utf8(&result.stdout).expect("UTF-8 output from btrfs"))
+                .unwrap()[1]
+                .to_string()
+        };
 
+        let parent_uuid = field("Parent UUID");
+        let parent_uuid = if parent_uuid == "-" {
+            None
+        } else {
+            Some(parent_uuid)
+        };
+
+        Ok(BtrfsSubvolumeMetadata {
+            subvolume,
+            name: field("Name"),
+            generation: field("Generation").parse().unwrap(),
+            uuid: field("UUID"),
+            parent_uuid,
+        })
+    }
+}
+
+impl BtrfsBackupPlanner {
+    pub async fn for_subvolume(subvolume: PathBuf) -> Result<BtrfsBackupPlanner, BtrfsError> {
+        let meta = BtrfsSubvolumeMetadata::parse(subvolume).await?;
+        let btrfs_prefix = meta.name.clone();
         log::info!("BTRFS volume name: `{}`", btrfs_prefix);
 
         Ok(Self {
-            root: subvolume,
+            root: meta,
             btrfs_prefix,
         })
     }
 
-    /// Returns
-    pub async fn plan(self) -> Result<BtrfsBackupPlan, BtrfsError> {
+    pub async fn list_subvolumes(self) -> Result<BtrfsSubvolumeList, BtrfsError> {
         let mut to_snapshot = vec![];
         let mut to_recurse = VecDeque::from(vec![self]);
 
-        while let Some(Self {
-            root: subvol,
-            btrfs_prefix,
-        }) = to_recurse.pop_front()
-        {
-            to_snapshot.push(subvol.clone());
+        while let Some(Self { root, btrfs_prefix }) = to_recurse.pop_front() {
+            let subvol = root.subvolume.clone();
+
+            to_snapshot.push(root.clone());
             // Get all recursive subvolumes
             let result = Command::new("btrfs")
                 .arg("subvolume")
@@ -91,25 +123,173 @@ impl BtrfsBackupPlanner {
             }
         }
         // btrfs subvolume list -ro /var/www/peertube/storage/
-        Ok(BtrfsBackupPlan { to_snapshot })
+        Ok(BtrfsSubvolumeList { to_snapshot })
     }
 }
 
-pub struct BtrfsBackupPlan {
+pub struct BtrfsSubvolumeList {
     /// A vector of subvolumes at PathBuf that should be recursively pseudo-snapshotted.
-    to_snapshot: Vec<PathBuf>,
+    to_snapshot: Vec<BtrfsSubvolumeMetadata>,
 }
 
-impl BtrfsBackupPlan {
+impl BtrfsSubvolumeList {
     /// Exclude certain path prefix from recursive cloning.
     ///
     /// This is useful for instance to exclude the `.butterback` snapshots.
     pub fn exclude(&mut self, prefix: &Path) -> bool {
         let l = self.to_snapshot.len();
-        log::trace!("Pre-trim: {:?}", self.to_snapshot);
-        self.to_snapshot.retain(|x| !x.starts_with(prefix));
-        log::trace!("Post-trim: {:?}", self.to_snapshot);
+        self.to_snapshot
+            .retain(|x| !x.subvolume.starts_with(prefix));
         l != self.to_snapshot.len()
+    }
+
+    pub fn select_strategy_for(
+        meta: &BtrfsSubvolumeMetadata,
+        inventory: &Inventory,
+    ) -> Result<SubvolumeStrategy, BtrfsError> {
+        let subvolume = &meta.subvolume;
+        // Use incremental if:
+        // - The subvolume has a parent
+        // - We still locally have the parent
+        // - There are changes since the last backup (generation check)
+        // Use full if:
+        // - There are changes since the last backup (generation check/first backup)
+        // Else, don't backup
+        let mut existing: Vec<_> = inventory.backups_for(subvolume).collect();
+        log::trace!("Considering {:?} for {}", existing, subvolume.display());
+        while let Some(entry) = existing.pop() {
+            if entry.job.uuid != meta.uuid {
+                // Between remote and now, this subvolume has been replaced by another.  The delta
+                // is probably completely unrelated, so we don't do incremental here.
+                continue;
+            }
+            if meta.generation == entry.job.generation {
+                return Ok(SubvolumeStrategy::UpToDate);
+            } else {
+                let local_snapshot = Path::new(&entry.job.local_snapshot);
+                // Only do incremental if we can actually compute the delta.
+                if local_snapshot.exists() {
+                    return Ok(SubvolumeStrategy::Incremental((*entry).clone()));
+                }
+            }
+        }
+        // No prior/available backups for this volume, do a full backup.
+        Ok(SubvolumeStrategy::Full)
+    }
+
+    pub fn compute_plan(self, inventory: &Inventory) -> Result<BtrfsBackupPlan, BtrfsError> {
+        let mut plan: Vec<(BtrfsSubvolumeMetadata, SubvolumeStrategy)> = vec![];
+        let snapshot_order = self.to_snapshot.clone();
+
+        // Now we compute a topological sort, based on uuid parents.
+        let mut topological = vec![];
+        {
+            let mut s: Vec<_> = self
+                .to_snapshot
+                .iter()
+                .filter(|x| x.parent_uuid.is_none())
+                .collect();
+            while let Some(x) = s.pop() {
+                topological.push(x);
+                // Now we can insert everyone with `x` as parent
+                for y in self
+                    .to_snapshot
+                    .iter()
+                    .filter(|x| x.parent_uuid.as_ref() == Some(&x.uuid))
+                {
+                    topological.push(y);
+                }
+            }
+            // Finally we append all subvolumes that have parents outside of the backed up tree.
+            for target in &self.to_snapshot {
+                if topological.iter().find(|x| x.uuid == target.uuid).is_none() {
+                    topological.push(target);
+                }
+            }
+        };
+        // Check that all the volumes are present in both.
+        assert_eq!(topological.len(), self.to_snapshot.len());
+
+        // Compute parents for incremental backup
+        for subvolume in topological {
+            let mut strategy = Self::select_strategy_for(&subvolume, inventory)?;
+            // Try to find a delta
+            if strategy == SubvolumeStrategy::Full {
+                if let Some(parent_id) = subvolume.parent_uuid.as_deref() {
+                    if let Some((parent, _)) = plan.iter().find(|(x, _)| &x.uuid == parent_id) {
+                        strategy = SubvolumeStrategy::Delta(parent.subvolume.clone());
+                    }
+                }
+            }
+            plan.push((subvolume.clone(), strategy));
+        }
+        Ok(BtrfsBackupPlan {
+            plan,
+            snapshot_order,
+        })
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum SubvolumeStrategy {
+    UpToDate,
+    Full,
+    /// Remote parent volume
+    Incremental(InventoryEntry),
+    /// Local parent volume that will be uploaded preceeding this volume
+    // XXX Delta could also be based on *received uuid*.
+    Delta(PathBuf),
+}
+
+/// Ordered combinations of Paths and upload strategies.
+pub struct BtrfsBackupPlan {
+    /// Ordered by how the snapshots should be taken (depth-first for FS).
+    snapshot_order: Vec<BtrfsSubvolumeMetadata>,
+    /// Ordered by how the snapshots should be uploaded  (top-down for parent-child snapshots)
+    plan: Vec<(BtrfsSubvolumeMetadata, SubvolumeStrategy)>,
+}
+
+impl std::fmt::Display for BtrfsBackupPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "Backup plan with {} subvolumes",
+            self.snapshot_order.len()
+        )?;
+        let mut up_to_date = 0;
+        let mut incremental = 0;
+        let mut delta = 0;
+        let mut full = 0;
+        for (vol, strat) in &self.plan {
+            let desc = match strat {
+                SubvolumeStrategy::Full => {
+                    full += 1;
+                    "full".to_string()
+                }
+                SubvolumeStrategy::UpToDate => {
+                    up_to_date += 1;
+                    "up to date".to_string()
+                }
+                SubvolumeStrategy::Incremental(entry) => {
+                    incremental += 1;
+                    format!(
+                        "incremental, based on {}..",
+                        &entry.archive.archive_id[..16]
+                    )
+                }
+                SubvolumeStrategy::Delta(subv) => {
+                    delta += 1;
+                    format!("delta, based on {}", subv.display())
+                }
+            };
+            writeln!(f, "├── {} ({})", vol.subvolume.display(), desc)?;
+        }
+        writeln!(
+            f,
+            "└────> Full backups: {}, incremental: {}, delta: {}, up-to-date: {}",
+            full, incremental, delta, up_to_date
+        )?;
+        Ok(())
     }
 }
 
@@ -252,3 +432,6 @@ impl BtrfsSubvolumeWriteJob {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {}
