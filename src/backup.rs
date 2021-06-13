@@ -95,6 +95,12 @@ impl Inventory {
             .iter()
             .filter(move |entry| Path::new(&entry.job.volume) == subvolume)
     }
+
+    pub fn entry_for_snapshot(&self, snapshot: &Path) -> Option<&InventoryEntry> {
+        self.inventory
+            .iter()
+            .find(move |entry| Path::new(&entry.job.local_snapshot) == snapshot)
+    }
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone)]
@@ -112,6 +118,7 @@ pub struct JobDescription {
     pub uuid: String,
     pub kind: BackupJobKind,
     pub generation: u64,
+    pub subvolumes: Vec<String>,
 }
 
 impl FromStr for JobDescription {
@@ -175,6 +182,7 @@ mod tests {
             local_snapshot: "/foo/bar/.butterback/aoeu".into(),
             uuid: "bar".into(),
             generation: 3,
+            subvolumes: vec!["/foo/bar/coq".into(), "/foo/bar/uwu".into()],
         };
         let incr_descr = JobDescription {
             kind: BackupJobKind::Incremental {
@@ -184,6 +192,7 @@ mod tests {
             local_snapshot: "/foo/bar/.butterback/aoeu".into(),
             uuid: "bar".into(),
             generation: 3,
+            subvolumes: vec!["/foo/bar/coq".into()],
         };
 
         for item in &[full_descr, incr_descr] {

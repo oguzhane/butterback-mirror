@@ -1,11 +1,11 @@
 use anyhow::Result;
 use async_compression::tokio::bufread::{ZstdDecoder, ZstdEncoder};
 use glacier::GlacierRetrievalTier;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use structopt::StructOpt;
 
 use crate::{
-    backup::{CloudTarget, Inventory, JobDescription},
+    backup::{BackupJobKind, CloudTarget, Inventory, JobDescription},
     btrfs::BtrfsBackupPlanner,
     glacier::GlacierRetrievalParameters,
 };
@@ -232,7 +232,16 @@ impl BackupCommand {
         let snapshots = snapshots.unwrap_or_else(|| subvolume.join(".butterback"));
 
         let key = crypto::PublicKey::load_from(&key)?;
-        let mut inventory = Inventory::load(&inventory_path).unwrap_or_default();
+        let mut inventory = if inventory_path.exists() {
+            log::trace!("Inventory path {} exists", inventory_path.display());
+            Inventory::load(&inventory_path).expect("readable inventory")
+        } else {
+            log::warn!(
+                "Inventory path {} not found.  Creating empty inventory.",
+                inventory_path.display()
+            );
+            Inventory::default()
+        };
 
         let planner = BtrfsBackupPlanner::for_subvolume(subvolume.clone()).await?;
         let mut volumes = planner.list_subvolumes().await?;
@@ -247,51 +256,129 @@ impl BackupCommand {
             return Ok(());
         }
 
-        let read_job = btrfs::BtrfsSubvolumeReadJob::from_snapshot(subvolume.clone())?;
+        let (snapshot_map, jobs) = plan.create_snapshots(&snapshots).await?;
+        let job_count = jobs.len();
 
-        let compressed_stream = ZstdEncoder::new(tokio::io::BufReader::new(read_job));
-        let mut encrypted_stream =
-            crypto::BackupStreamSealer::from_source_and_key(compressed_stream, &key);
+        log::info!("Got {} upload jobs.", job_count);
 
         let glacier = glacier::GlacierVault::vault(region.parse()?, vault);
-        let mut upload_job = glacier
-            .initiate_upload_job(JobDescription {
-                volume: subvolume.display().to_string(),
-                kind: backup::BackupJobKind::Full,
-                generation: 0,                                   // XXX
-                local_snapshot: subvolume.display().to_string(), // XXX
-                uuid: String::new(),                             // XXX
-            })
-            .await?;
-        // XXX run cleanup on error
-
-        let upload_result = async {
-            use tokio::io::AsyncReadExt;
-            let mut buf = [0u8; 1024];
-            loop {
-                let read = encrypted_stream.read(&mut buf).await?;
-                if read == 0 {
-                    // EOF
-                    break;
+        for (i, (meta, strategy)) in jobs.into_iter().enumerate() {
+            let local_snapshot = &snapshot_map[&meta.subvolume];
+            let (kind, read_job) = match strategy {
+                btrfs::SubvolumeStrategy::Full => (
+                    BackupJobKind::Full,
+                    btrfs::BtrfsSubvolumeReadJob::from_snapshot(local_snapshot)?,
+                ),
+                btrfs::SubvolumeStrategy::Incremental(entry) => {
+                    let jobkind = BackupJobKind::Incremental {
+                        parent: entry.archive.archive_id,
+                    };
+                    (
+                        jobkind,
+                        btrfs::BtrfsSubvolumeReadJob::from_delta_snapshots(
+                            local_snapshot,
+                            Path::new(&entry.job.local_snapshot),
+                        )?,
+                    )
                 }
-                upload_job.write(&buf[..read]).await?;
+                btrfs::SubvolumeStrategy::Delta(base) => {
+                    // base is in-tree, backed-up before this job.
+                    // Find it in the snapshot_map, then look up the snapshot in the inventory.
+                    let entry = inventory.entry_for_snapshot(&snapshot_map[&base]).unwrap();
+                    (
+                        BackupJobKind::Incremental {
+                            parent: entry.archive.archive_id.clone(),
+                        },
+                        btrfs::BtrfsSubvolumeReadJob::from_delta_snapshots(
+                            local_snapshot,
+                            Path::new(&entry.job.local_snapshot),
+                        )?,
+                    )
+                }
+                btrfs::SubvolumeStrategy::UpToDate(_entry) => {
+                    // XXX in fact, we could also drop this from the snapshots...
+                    log::info!(
+                        "No changes to {} since last back-up, skipping.",
+                        meta.subvolume.display()
+                    );
+                    continue;
+                }
+            };
+
+            let description = JobDescription {
+                volume: meta.subvolume.display().to_string(),
+                kind,
+                generation: meta.generation,
+                local_snapshot: snapshot_map
+                    .get(&meta.subvolume)
+                    .expect("snapshot created for every planned volume")
+                    .display()
+                    .to_string(),
+                uuid: meta.uuid,
+                subvolumes: if meta.subvolume == subvolume {
+                    snapshot_map
+                        .keys()
+                        .map(|x| x.display().to_string())
+                        .collect()
+                } else {
+                    vec![]
+                },
+            };
+
+            log::info!(
+                "Starting job {}/{}: {} (at {})",
+                i + 1,
+                job_count,
+                description.volume,
+                description.local_snapshot
+            );
+            match &description.kind {
+                backup::BackupJobKind::Incremental { ref parent } => {
+                    log::info!(
+                        "This is an incremental backup, on top of archive {}.",
+                        parent
+                    );
+                }
+                backup::BackupJobKind::Full => {
+                    log::info!("This is a full backup.");
+                }
             }
-            Ok(())
+
+            let compressed_stream = ZstdEncoder::new(tokio::io::BufReader::new(read_job));
+            let mut encrypted_stream =
+                crypto::BackupStreamSealer::from_source_and_key(compressed_stream, &key);
+
+            let mut upload_job = glacier.initiate_upload_job(description).await?;
+            // XXX run cleanup on error
+
+            let upload_result = async {
+                use tokio::io::AsyncReadExt;
+                let mut buf = [0u8; 1024];
+                loop {
+                    let read = encrypted_stream.read(&mut buf).await?;
+                    if read == 0 {
+                        // EOF
+                        break;
+                    }
+                    upload_job.write(&buf[..read]).await?;
+                }
+                Ok(())
+            }
+            .await;
+
+            if let Err(e) = upload_result {
+                println!("Cleaning up after error");
+                upload_job.clean_up().await?;
+                return Err(e);
+            }
+
+            println!("Finalizing archive.");
+            let desc = upload_job.finalize().await?;
+
+            // Update inventory file
+            inventory.push(desc)?;
+            inventory.write(&inventory_path)?;
         }
-        .await;
-
-        if let Err(e) = upload_result {
-            println!("Cleaning up after error");
-            upload_job.clean_up().await?;
-            return Err(e);
-        }
-
-        println!("Finalizing archive.");
-        let desc = upload_job.finalize().await?;
-
-        // Update inventory file
-        inventory.push(desc)?;
-        inventory.write(&inventory_path)?;
 
         Ok(())
     }

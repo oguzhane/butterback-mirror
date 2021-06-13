@@ -1,3 +1,6 @@
+use futures::stream::FuturesUnordered;
+use futures::TryStreamExt;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -17,6 +20,10 @@ pub enum BtrfsError {
     Unknown(ExitStatus),
     #[error("Supplied argument is not a readable btrfs subvolume (missing permissions?)")]
     NotASubvolume(PathBuf),
+    #[error("Invalid snapshots path: could not create subvolume")]
+    CannotCreateSubvolume,
+    #[error("Could not create snapshot")]
+    SnapshotFailed,
 }
 
 pub struct BtrfsBackupPlanner {
@@ -164,7 +171,7 @@ impl BtrfsSubvolumeList {
                 continue;
             }
             if meta.generation == entry.job.generation {
-                return Ok(SubvolumeStrategy::UpToDate);
+                return Ok(SubvolumeStrategy::UpToDate(entry.clone()));
             } else {
                 let local_snapshot = Path::new(&entry.job.local_snapshot);
                 // Only do incremental if we can actually compute the delta.
@@ -216,23 +223,30 @@ impl BtrfsSubvolumeList {
             // Try to find a delta
             if strategy == SubvolumeStrategy::Full {
                 if let Some(parent_id) = subvolume.parent_uuid.as_deref() {
-                    if let Some((parent, _)) = plan.iter().find(|(x, _)| &x.uuid == parent_id) {
-                        strategy = SubvolumeStrategy::Delta(parent.subvolume.clone());
+                    if let Some((parent, parent_strategy)) =
+                        plan.iter().find(|(x, _)| x.uuid == parent_id)
+                    {
+                        strategy = if let SubvolumeStrategy::UpToDate(ref entry) = parent_strategy {
+                            SubvolumeStrategy::Incremental(entry.clone())
+                        } else {
+                            // Full / Delta / Incremental will all create a new archive, postpone its resolution.
+                            SubvolumeStrategy::Delta(parent.subvolume.clone())
+                        };
                     }
                 }
             }
             plan.push((subvolume.clone(), strategy));
         }
         Ok(BtrfsBackupPlan {
-            plan,
             snapshot_order,
+            plan,
         })
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum SubvolumeStrategy {
-    UpToDate,
+    UpToDate(InventoryEntry),
     Full,
     /// Remote parent volume
     Incremental(InventoryEntry),
@@ -266,9 +280,9 @@ impl std::fmt::Display for BtrfsBackupPlan {
                     full += 1;
                     "full".to_string()
                 }
-                SubvolumeStrategy::UpToDate => {
+                SubvolumeStrategy::UpToDate(entry) => {
                     up_to_date += 1;
-                    "up to date".to_string()
+                    format!("up to date, archive {}..", &entry.archive.archive_id[..16])
                 }
                 SubvolumeStrategy::Incremental(entry) => {
                     incremental += 1;
@@ -293,6 +307,69 @@ impl std::fmt::Display for BtrfsBackupPlan {
     }
 }
 
+impl BtrfsBackupPlan {
+    pub async fn create_snapshots(
+        self,
+        target: &Path,
+    ) -> Result<
+        (
+            HashMap<PathBuf, PathBuf>,
+            Vec<(BtrfsSubvolumeMetadata, SubvolumeStrategy)>,
+        ),
+        BtrfsError,
+    > {
+        // First, create the `.butterback` directory
+        if !target.exists() {
+            log::trace!("Trying to create subvolume {}", target.display());
+            let result = Command::new("btrfs")
+                .arg("subvolume")
+                .arg("create")
+                .arg(target)
+                .status()
+                .await?;
+            if !result.success() {
+                return Err(BtrfsError::CannotCreateSubvolume);
+            }
+        }
+
+        // Then, create all snapshots.
+        let mut snapshots = HashMap::new();
+        let mut snapshot_commands = FuturesUnordered::new();
+        let time_suffix = chrono::Utc::now().to_rfc3339();
+        for (i, source) in self.snapshot_order.into_iter().enumerate() {
+            let name = source
+                .subvolume
+                .file_name()
+                .map(|x| x.to_str().expect("utf-8 subvolume name"))
+                .unwrap_or("root");
+            let target = target.join(format!("{}-{}-{}", i, name, time_suffix));
+
+            snapshot_commands.push(
+                Command::new("btrfs")
+                    .arg("subvolume")
+                    .arg("snapshot")
+                    .arg("-r")
+                    .arg(&source.subvolume)
+                    .arg(&target)
+                    .status(),
+            );
+            log::debug!(
+                "Snapshotting {} into {}",
+                source.subvolume.display(),
+                target.display()
+            );
+            snapshots.insert(source.subvolume, target);
+        }
+        while let Some(r) = snapshot_commands.try_next().await? {
+            if !r.success() {
+                return Err(BtrfsError::SnapshotFailed);
+            }
+        }
+
+        Ok((snapshots, self.plan))
+    }
+}
+
 pub struct BtrfsSubvolumeReadJob {
     btrfs_send_command: Child,
     btrfs_send_stdout: ChildStdout,
@@ -300,12 +377,31 @@ pub struct BtrfsSubvolumeReadJob {
 
 impl BtrfsSubvolumeReadJob {
     /// Create a BtrfsSubvolumeReadJob from a read-only subvolume.
-    pub fn from_snapshot(subvolume: PathBuf) -> Result<Self, BtrfsError> {
+    pub fn from_snapshot(subvolume: &Path) -> Result<Self, BtrfsError> {
         let mut cmd = Command::new("btrfs")
             .arg("send")
             .arg("-q") // quiet
             .stdout(Stdio::piped())
             .arg(subvolume)
+            .spawn()?;
+
+        let stdout = cmd.stdout.take().expect("piped stdout");
+
+        Ok(Self {
+            btrfs_send_command: cmd,
+            btrfs_send_stdout: stdout,
+        })
+    }
+
+    /// Create a BtrfsSubvolumeReadJob from a read-only subvolume.
+    pub fn from_delta_snapshots(subvolume: &Path, parent: &Path) -> Result<Self, BtrfsError> {
+        let mut cmd = Command::new("btrfs")
+            .arg("send")
+            .arg("-q") // quiet
+            .arg("-p") // quiet
+            .arg(parent) // quiet
+            .arg(subvolume)
+            .stdout(Stdio::piped())
             .spawn()?;
 
         let stdout = cmd.stdout.take().expect("piped stdout");
