@@ -172,12 +172,18 @@ mod tests {
         let full_descr = JobDescription {
             kind: BackupJobKind::Full,
             volume: "/foo/bar".into(),
+            local_snapshot: "/foo/bar/.butterback/aoeu".into(),
+            uuid: "bar".into(),
+            generation: 3,
         };
         let incr_descr = JobDescription {
             kind: BackupJobKind::Incremental {
                 parent: "Some Id from Amazon".into(),
             },
             volume: "/foo/bar".into(),
+            local_snapshot: "/foo/bar/.butterback/aoeu".into(),
+            uuid: "bar".into(),
+            generation: 3,
         };
 
         for item in &[full_descr, incr_descr] {
