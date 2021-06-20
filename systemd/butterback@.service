@@ -1,0 +1,16 @@
+[Unit]
+Description=Butterback backup of volume %f
+
+[Service]
+ExecStart=/usr/local/bin/butterback backup \
+          --key /var/lib/butterback/butterback.pub \
+          --inventory /var/lib/butterback/inventory.yaml \
+          --vault nas.rubdos.be-butterback \
+          --region eu-north-1 \
+          --subvolume "%f"
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+Type=oneshot
+
+[Install]
+WantedBy=default.target

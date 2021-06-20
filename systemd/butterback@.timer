@@ -1,0 +1,8 @@
+[Unit]
+Description=Run butterback two-daily
+
+[Timer]
+OnUnitActiveSec=2d
+
+[Install]
+WantedBy=timers.target
