@@ -1,6 +1,7 @@
 use anyhow::Result;
 use async_compression::tokio::bufread::{ZstdDecoder, ZstdEncoder};
 use glacier::GlacierRetrievalTier;
+use indicatif::HumanBytes;
 use indicatif::{MultiProgress, ProgressBar, ProgressIterator, ProgressStyle};
 use std::path::{Path, PathBuf};
 use structopt::StructOpt;
@@ -90,27 +91,27 @@ impl ShowInventoryCommand {
                     serde_json::from_str(&archive.metadata).ok();
                 if let Some(glacier_metadata) = glacier_metadata {
                     println!(
-                        "├── at {} ({} MB)",
+                        "├── at {} ({})",
                         archive.date,
-                        glacier_metadata.size / 1024 / 1024
+                        HumanBytes(glacier_metadata.size)
                     );
                     subtotal += glacier_metadata.size;
                 }
             }
             println!(
-                "└────>  Total accumulated archive size for {}: {} bytes ({} MB)",
+                "└────>  Total accumulated archive size for {}: {} bytes ({})",
                 volume.display(),
                 subtotal,
-                subtotal / 1024 / 1024
+                HumanBytes(subtotal)
             );
             total += subtotal;
         }
 
         println!();
         println!(
-            "Total accumulated archive size: {} bytes ({} MB)",
+            "Total accumulated archive size: {} bytes ({})",
             total,
-            total / 1024 / 1024
+            HumanBytes(total)
         );
 
         Ok(())
