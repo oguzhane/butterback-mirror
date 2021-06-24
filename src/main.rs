@@ -328,7 +328,7 @@ impl BackupCommand {
             let pb = if let Some(est) = estimated_size {
                 let pb = ProgressBar::new(est)
                     .with_style(ProgressStyle::default_bar()
-                                .template("{spinner:.green} [{elapsed_precise}] {msg} [{wide_bar:.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, {eta})")
+                                .template("{spinner:.green} [{elapsed_precise}] {msg} [{wide_bar:.cyan/blue}] {bytes}/{total_bytes} (est) ({bytes_per_sec}, {eta})")
                                 .progress_chars("#>-"))
                     .with_message(format!("Job {}: {}", i + 1, meta.subvolume.display()));
                 pb.enable_steady_tick(250);
@@ -413,10 +413,12 @@ impl BackupCommand {
             }
 
             if let Some(pb) = pb.as_ref() {
+                pb.set_length(encrypted_stream.get_ref().get_ref().get_ref().count() as u64);
                 pb.finish_at_current_pos();
+                pb.println("Finalizing archive.");
+            } else {
+                println!("Finalizing archive.");
             }
-
-            println!("Finalizing archive.");
             let desc = upload_job.finalize().await?;
 
             // Update inventory file
