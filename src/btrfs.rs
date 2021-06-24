@@ -1,5 +1,6 @@
 use futures::stream::FuturesUnordered;
 use futures::TryStreamExt;
+use indicatif::HumanBytes;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,9 @@ pub struct BtrfsSubvolumeMetadata {
     pub generation: u64,
     pub uuid: String,
     pub parent_uuid: Option<String>,
+
+    pub usage_referenced: Option<u64>,
+    pub usage_exclusive: Option<u64>,
 }
 
 impl BtrfsSubvolumeMetadata {
@@ -45,6 +49,7 @@ impl BtrfsSubvolumeMetadata {
         let result = Command::new("btrfs")
             .arg("subvolume")
             .arg("show")
+            .arg("-b")
             .arg(&subvolume)
             .output()
             .await?;
@@ -52,28 +57,42 @@ impl BtrfsSubvolumeMetadata {
             return Err(BtrfsError::NotASubvolume(subvolume));
         }
 
-        let field = |name: &str| {
+        let field = |name: &str| -> Option<String> {
             let expr = r"(?m)^\s*".to_string() + name + r":\s*(\S+)\s*$";
             let parse = regex::Regex::new(&expr).unwrap();
-            parse
-                .captures(std::str::from_utf8(&result.stdout).expect("UTF-8 output from btrfs"))
-                .unwrap()[1]
-                .to_string()
+            let captures = parse
+                .captures(std::str::from_utf8(&result.stdout).expect("UTF-8 output from btrfs"))?;
+            Some(captures[1].to_string())
         };
 
-        let parent_uuid = field("Parent UUID");
+        let parent_uuid = field("Parent UUID").expect("Parent UUID in output");
         let parent_uuid = if parent_uuid == "-" {
             None
         } else {
             Some(parent_uuid)
         };
 
+        use std::str::FromStr;
         Ok(BtrfsSubvolumeMetadata {
             subvolume,
-            name: field("Name"),
-            generation: field("Generation").parse().unwrap(),
-            uuid: field("UUID"),
+            name: field("Name").expect("name in output"),
+            generation: field("Generation")
+                .expect("generation in output")
+                .parse()
+                .unwrap(),
+            uuid: field("UUID").expect("uuid in output"),
             parent_uuid,
+
+            usage_referenced: field("Usage referenced")
+                .as_deref()
+                .map(u64::from_str)
+                .transpose()
+                .expect("parsable usage (ref)"),
+            usage_exclusive: field("Usage referenced")
+                .as_deref()
+                .map(u64::from_str)
+                .transpose()
+                .expect("parsable usage (excl)"),
         })
     }
 }
@@ -278,7 +297,13 @@ impl std::fmt::Display for BtrfsBackupPlan {
             let desc = match strat {
                 SubvolumeStrategy::Full => {
                     full += 1;
-                    "full".to_string()
+                    format!(
+                        "full, {}",
+                        vol.usage_referenced
+                            .map(HumanBytes)
+                            .map(|x| x.to_string())
+                            .unwrap_or_else(|| "no estimate".into())
+                    )
                 }
                 SubvolumeStrategy::UpToDate(entry) => {
                     up_to_date += 1;
@@ -287,13 +312,24 @@ impl std::fmt::Display for BtrfsBackupPlan {
                 SubvolumeStrategy::Incremental(entry) => {
                     incremental += 1;
                     format!(
-                        "incremental, based on {}..",
-                        &entry.archive.archive_id[..16]
+                        "incremental, based on {}.. ({})",
+                        &entry.archive.archive_id[..16],
+                        vol.usage_exclusive
+                            .map(HumanBytes)
+                            .map(|x| x.to_string())
+                            .unwrap_or_else(|| "no estimate".into())
                     )
                 }
                 SubvolumeStrategy::Delta(subv) => {
                     delta += 1;
-                    format!("delta, based on {}", subv.display())
+                    format!(
+                        "delta, based on {}, {}",
+                        subv.display(),
+                        vol.usage_exclusive
+                            .map(HumanBytes)
+                            .map(|x| x.to_string())
+                            .unwrap_or_else(|| "no estimate".into())
+                    )
                 }
             };
             writeln!(f, "├── {} ({})", vol.subvolume.display(), desc)?;

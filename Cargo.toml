@@ -20,6 +20,8 @@ async-trait = "0.1.50"
 
 chrono = { version = "0.4", features = ["serde"] }
 
+indicatif = { version = "0.17.0", git = "https://github.com/mitsuhiko/indicatif/" }
+
 bytes = "1"
 hex = "0.4"
 

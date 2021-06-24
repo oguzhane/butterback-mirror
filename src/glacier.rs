@@ -477,7 +477,7 @@ impl GlacierUploadJob {
             part.checksum.as_deref().map(str::to_lowercase)
         );
         self.total_uploaded += self.block.len();
-        log::info!(
+        log::trace!(
             "Wrote {} bytes (total {} transmitted)",
             self.block.len(),
             self.total_uploaded

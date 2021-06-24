@@ -7,7 +7,7 @@ use tokio::io::ReadBuf;
 
 use super::{generate_keypair, PrivateKey, PublicKey};
 
-const BLOCK_SIZE: usize = 1024 * 1024; // 1MB
+pub const BLOCK_SIZE: usize = 1024 * 1024; // 1MB
 
 pub struct BackupStreamSealer<T> {
     source: T,
@@ -49,6 +49,10 @@ impl<T: AsyncRead> BackupStreamSealer<T> {
             filled_until: 0,
             written_to_sink: None,
         }
+    }
+
+    pub fn get_ref(&self) -> &T {
+        &self.source
     }
 }
 

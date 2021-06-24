@@ -1,6 +1,7 @@
 use anyhow::Result;
 use async_compression::tokio::bufread::{ZstdDecoder, ZstdEncoder};
 use glacier::GlacierRetrievalTier;
+use indicatif::{MultiProgress, ProgressBar, ProgressIterator, ProgressStyle};
 use std::path::{Path, PathBuf};
 use structopt::StructOpt;
 
@@ -8,12 +9,14 @@ use crate::{
     backup::{BackupJobKind, CloudTarget, Inventory, JobDescription},
     btrfs::BtrfsBackupPlanner,
     glacier::GlacierRetrievalParameters,
+    util::AsyncReadStreamCounter,
 };
 
 pub mod backup;
 pub mod btrfs;
 pub mod crypto;
 pub mod glacier;
+mod util;
 
 mod retry;
 
@@ -229,6 +232,8 @@ impl BackupCommand {
             show_plan,
         } = self;
 
+        let progressbar = MultiProgress::new();
+
         let snapshots = snapshots.unwrap_or_else(|| subvolume.join(".butterback"));
 
         let key = crypto::PublicKey::load_from(&key)?;
@@ -258,16 +263,29 @@ impl BackupCommand {
 
         let (snapshot_map, jobs) = plan.create_snapshots(&snapshots).await?;
         let job_count = jobs.len();
+        let jobs_progress = ProgressBar::new(job_count as u64).with_message("Backup jobs");
+        let jobs_progress = progressbar.add(jobs_progress);
+        jobs_progress.enable_steady_tick(250);
+        jobs_progress.set_style(
+            ProgressStyle::default_bar()
+                .template("{spinner} [{elapsed_precise}] [{wide_bar}] job {pos}/{len}"),
+        );
 
-        log::info!("Got {} upload jobs.", job_count);
+        jobs_progress.println(format!("Got {} upload jobs.", job_count));
 
         let glacier = glacier::GlacierVault::vault(region.parse()?, vault);
-        for (i, (meta, strategy)) in jobs.into_iter().enumerate() {
+        for (i, (meta, strategy)) in jobs.into_iter().enumerate().progress_with(jobs_progress) {
+            if i == 0 && meta.usage_exclusive.is_none() {
+                log::warn!("Enable qgroups on the btrfs partition to get progress estimates.");
+                log::info!("Use `btrfs quota enable /volume/here`.  After enabling, btrfs takes some time scanning the extents.");
+            }
+
             let local_snapshot = &snapshot_map[&meta.subvolume];
-            let (kind, read_job) = match strategy {
+            let (kind, read_job, estimated_size) = match strategy {
                 btrfs::SubvolumeStrategy::Full => (
                     BackupJobKind::Full,
                     btrfs::BtrfsSubvolumeReadJob::from_snapshot(local_snapshot)?,
+                    meta.usage_referenced, // "exclusive" is included in referenced
                 ),
                 btrfs::SubvolumeStrategy::Incremental(entry) => {
                     let jobkind = BackupJobKind::Incremental {
@@ -279,6 +297,7 @@ impl BackupCommand {
                             local_snapshot,
                             Path::new(&entry.job.local_snapshot),
                         )?,
+                        meta.usage_exclusive, // if the base was chosen well, this is correct
                     )
                 }
                 btrfs::SubvolumeStrategy::Delta(base) => {
@@ -293,6 +312,7 @@ impl BackupCommand {
                             local_snapshot,
                             Path::new(&entry.job.local_snapshot),
                         )?,
+                        meta.usage_exclusive, // if the base is chosen well, this is correct
                     )
                 }
                 btrfs::SubvolumeStrategy::UpToDate(_entry) => {
@@ -303,6 +323,25 @@ impl BackupCommand {
                     );
                     continue;
                 }
+            };
+
+            let pb = if let Some(est) = estimated_size {
+                // Account for cryptographic overhead
+                let mut blocks = est / crypto::BLOCK_SIZE as u64;
+                let last_block = est % crypto::BLOCK_SIZE as u64;
+                if last_block > 0 {
+                    blocks += 1;
+                }
+                let est = est + 32 + 16 * blocks;
+                let pb = ProgressBar::new(est)
+                    .with_style(ProgressStyle::default_bar()
+                                .template("{spinner:.green} [{elapsed_precise}] {msg} [{wide_bar:.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, {eta})")
+                                .progress_chars("#>-"))
+                    .with_message(format!("Job {}: {}", i + 1, meta.subvolume.display()));
+                pb.enable_steady_tick(250);
+                Some(progressbar.add(pb))
+            } else {
+                None
             };
 
             let description = JobDescription {
@@ -325,26 +364,28 @@ impl BackupCommand {
                 },
             };
 
-            log::info!(
-                "Starting job {}/{}: {} (at {})",
-                i + 1,
-                job_count,
-                description.volume,
-                description.local_snapshot
-            );
-            match &description.kind {
+            let line = match &description.kind {
                 backup::BackupJobKind::Incremental { ref parent } => {
-                    log::info!(
-                        "This is an incremental backup, on top of archive {}.",
+                    format!(
+                        "Job {}/{} is an incremental backup, on top of archive {}.",
+                        i + 1,
+                        job_count,
                         parent
-                    );
+                    )
                 }
                 backup::BackupJobKind::Full => {
-                    log::info!("This is a full backup.");
+                    format!("Job {}/{} is a full backup.", i + 1, job_count)
                 }
+            };
+            if let Some(pb) = pb.as_ref() {
+                pb.println(line);
+            } else {
+                log::info!("{}", line);
             }
 
-            let compressed_stream = ZstdEncoder::new(tokio::io::BufReader::new(read_job));
+            let compressed_stream = ZstdEncoder::new(tokio::io::BufReader::new(
+                AsyncReadStreamCounter::new(read_job),
+            ));
             let mut encrypted_stream =
                 crypto::BackupStreamSealer::from_source_and_key(compressed_stream, &key);
 
@@ -361,15 +402,25 @@ impl BackupCommand {
                         break;
                     }
                     upload_job.write(&buf[..read]).await?;
+
+                    if let Some(pb) = pb.as_ref() {
+                        pb.set_position(
+                            encrypted_stream.get_ref().get_ref().get_ref().count() as u64
+                        );
+                    }
                 }
                 Ok(())
             }
             .await;
 
             if let Err(e) = upload_result {
-                println!("Cleaning up after error");
+                println!("Cleaning up after error ({})", e);
                 upload_job.clean_up().await?;
                 return Err(e);
+            }
+
+            if let Some(pb) = pb.as_ref() {
+                pb.finish_at_current_pos();
             }
 
             println!("Finalizing archive.");
