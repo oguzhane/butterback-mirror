@@ -11,9 +11,9 @@ use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipar
 use crate::backup::{ArchiveDescription, CloudTarget, InventoryEntry, JobDescription};
 
 // 128MB chunks
-const CHUNK_SIZE: usize = 128 * 1024 * 1024;
+const CHUNK_SIZE: u64 = 128 * 1024 * 1024;
 // 1MB chunks
-const DOWNLOAD_CHUNK_SIZE: usize = 1024 * 1024;
+const DOWNLOAD_CHUNK_SIZE: u64 = 1024 * 1024;
 
 pub struct GlacierVault {
     account_id: String,
@@ -48,7 +48,7 @@ pub struct GlacierArchiveDescription {
     pub creation_date: chrono::DateTime<chrono::Utc>,
     #[serde(rename = "SHA256TreeHash")]
     pub sha256_tree_hash: String,
-    pub size: usize,
+    pub size: u64,
 }
 
 impl From<GlacierArchiveDescription> for ArchiveDescription {
@@ -151,7 +151,7 @@ impl CloudTarget for GlacierVault {
                 .upload_id
                 .ok_or_else(|| anyhow::format_err!("Malformed response, no upload id returned"))?,
             vault_name: self.vault_name.clone(),
-            block: Vec::with_capacity(CHUNK_SIZE),
+            block: Vec::with_capacity(CHUNK_SIZE as usize),
             complete_checksum: Default::default(),
             total_uploaded: 0,
             creation_date: chrono::Utc::now(),
@@ -263,7 +263,7 @@ impl CloudTarget for GlacierVault {
                     != &format!("0-{}", job.archive_size_in_bytes.unwrap() - 1)
             {
                 assert_eq!(
-                    job.archive_size_in_bytes.unwrap() as usize,
+                    job.archive_size_in_bytes.unwrap() as u64,
                     job_metadata.size,
                     "AWS returns different archive size compared to inventory"
                 );
@@ -350,8 +350,8 @@ pub struct GlacierRetrievalJob {
 
     job_id: String,
 
-    current_offset: usize,
-    expected_length: usize,
+    current_offset: u64,
+    expected_length: u64,
     // complete_checksum: StreamingTreeHasher,
     // total_uploaded: usize,
 }
@@ -391,24 +391,24 @@ impl GlacierRetrievalJob {
         .await
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
         let body = output.body.unwrap();
-        assert_eq!(body.len(), max_len);
+        assert_eq!(body.len() as u64, max_len);
         if let Some(range) = output.content_range {
             log::trace!("Downloaded range {}", range);
             // bytes 0-500
             let mut range = range.split(|x| x == ' ' || x == '-' || x == '/');
             // XXX We might want to make all of these soft-fails.
             assert_eq!(range.next(), Some("bytes"));
-            let offset: usize = range
+            let offset: u64 = range
                 .next()
                 .expect("four part range")
                 .parse()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let end: usize = range
+            let end: u64 = range
                 .next()
                 .expect("four part range")
                 .parse()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let _total: usize = range
+            let _total: u64 = range
                 .next()
                 .expect("four part range")
                 .parse()
@@ -429,7 +429,7 @@ impl GlacierRetrievalJob {
             assert_eq!(hash, aws_hash);
         }
 
-        self.current_offset += body.len();
+        self.current_offset += body.len() as u64;
         Ok(Some(body))
     }
 }
@@ -447,7 +447,7 @@ pub struct GlacierUploadJob {
     block: Vec<u8>,
 
     complete_checksum: StreamingTreeHasher,
-    total_uploaded: usize,
+    total_uploaded: u64,
 }
 
 impl GlacierUploadJob {
@@ -463,7 +463,7 @@ impl GlacierUploadJob {
             range: Some(format!(
                 "bytes {}-{}/*",
                 self.total_uploaded,
-                self.total_uploaded + self.block.len() - 1
+                self.total_uploaded + self.block.len() as u64 - 1
             )),
             upload_id: self.upload_id.clone(),
             vault_name: self.vault_name.clone(),
@@ -476,7 +476,7 @@ impl GlacierUploadJob {
             result.checksum.as_deref().map(str::to_lowercase),
             part.checksum.as_deref().map(str::to_lowercase)
         );
-        self.total_uploaded += self.block.len();
+        self.total_uploaded += self.block.len() as u64;
         log::trace!(
             "Wrote {} bytes (total {} transmitted)",
             self.block.len(),
@@ -488,11 +488,12 @@ impl GlacierUploadJob {
     }
 
     pub async fn write(&mut self, mut b: &[u8]) -> anyhow::Result<()> {
+        // Here, everything is usize because we're working on a slice.
         while !b.is_empty() {
-            let take = std::cmp::min(b.len(), CHUNK_SIZE - self.block.len());
+            let take = std::cmp::min(b.len(), CHUNK_SIZE as usize - self.block.len());
             self.block.extend(&b[..take]);
             b = &b[take..];
-            if self.block.len() == CHUNK_SIZE {
+            if self.block.len() == CHUNK_SIZE as usize {
                 self.upload_block().await?;
             }
         }
