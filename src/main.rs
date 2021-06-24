@@ -326,13 +326,6 @@ impl BackupCommand {
             };
 
             let pb = if let Some(est) = estimated_size {
-                // Account for cryptographic overhead
-                let mut blocks = est / crypto::BLOCK_SIZE as u64;
-                let last_block = est % crypto::BLOCK_SIZE as u64;
-                if last_block > 0 {
-                    blocks += 1;
-                }
-                let est = est + 32 + 16 * blocks;
                 let pb = ProgressBar::new(est)
                     .with_style(ProgressStyle::default_bar()
                                 .template("{spinner:.green} [{elapsed_precise}] {msg} [{wide_bar:.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, {eta})")
