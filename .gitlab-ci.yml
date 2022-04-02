@@ -1,0 +1,60 @@
+default:
+  image: rust
+
+stages:
+  - build
+  - test
+  - deploy
+
+build:
+  stage: build
+  cache:
+    key: build
+    paths:
+      - cargo/
+      - target/
+  script:
+    - rustc --version && cargo --version
+    - cargo build --all
+
+build-release:
+  stage: build
+  cache:
+    key: build-release
+    paths:
+      - cargo/
+      - target/
+  script:
+    - rustc --version && cargo --version
+    - cargo build --release --all
+
+test:
+  stage: test
+  cache:
+    key: build-release
+    paths:
+      - cargo/
+      - target/
+  script:
+    - rustc --version && cargo --version
+    - cargo test --workspace --verbose
+
+pages:
+  stage: deploy
+  only:
+    - master
+  cache:
+    key: build
+    paths:
+      - cargo/
+      - target/
+  script:
+    - rustc --version && cargo --version
+    - mkdir -p public
+    - cargo doc --no-deps --workspace --document-private-items
+    - mv target/doc public/doc-private
+    - cargo doc --no-deps --workspace
+    - mv target/doc public/doc
+  artifacts:
+    paths:
+      - public
