@@ -1,6 +1,6 @@
 [package]
 name = "butterback"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Ruben De Smet <ruben.de.smet@rubdos.be>"]
 license = "AGPL-3.0-or-later"
 edition = "2018"
@@ -20,7 +20,7 @@ async-trait = "0.1.50"
 
 chrono = { version = "0.4", features = ["serde"] }
 
-indicatif = { version = "0.17.0", git = "https://github.com/mitsuhiko/indicatif/" }
+indicatif = { version = "0.17.0-rc.10", git = "https://github.com/mitsuhiko/indicatif/" }
 
 bytes = "1"
 hex = "0.4"
