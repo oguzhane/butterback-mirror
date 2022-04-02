@@ -25,11 +25,17 @@ fn from_rusoto_err<E>(err: RusotoError<E>) -> backoff::Error<RusotoError<E>> {
     match err {
         RusotoError::HttpDispatch(_) => {
             debug!("Retrying S3 dispatch error");
-            Error::Transient(err)
+            Error::Transient {
+                err,
+                retry_after: None,
+            }
         }
         RusotoError::Unknown(ref res) if res.status.is_server_error() => {
             debug!("Retrying S3 server error: {}", res.body_as_str());
-            Error::Transient(err)
+            Error::Transient {
+                err,
+                retry_after: None,
+            }
         }
         _ => Error::Permanent(err),
     }
