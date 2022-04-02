@@ -40,7 +40,7 @@ pub struct RestoreCommand {
     #[structopt(short, long, default_value = "inventory.yaml")]
     pub inventory: PathBuf,
 
-    /// The path where to read the inventory.
+    /// The path where to restore the subvolume to.
     #[structopt(short, long)]
     pub subvolume: PathBuf,
 
@@ -181,7 +181,7 @@ pub struct BackupCommand {
     /// The path to where `butterback` can keep volume snapshots to compute incremental backups.
     ///
     /// Defaults to `subvolume/.butterback/`
-    #[structopt(short, long)]
+    #[structopt(long)]
     pub snapshots: Option<PathBuf>,
 
     /// The filepath where `butterback` may store its inventory to compute incremental backups
@@ -191,7 +191,7 @@ pub struct BackupCommand {
     pub inventory: PathBuf,
 
     /// Dry run, only show backup plan.
-    #[structopt(short, long)]
+    #[structopt(long)]
     pub show_plan: bool,
 }
 
