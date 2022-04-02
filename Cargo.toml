@@ -47,3 +47,6 @@ curve25519-dalek = "3"
 tiny-keccak = { version = "2.0", features = ["shake"] }
 rand = "0.7"
 sha2 = "0.10"
+
+diesel = { version = "1.4" , features = ["chrono", "sqlite"] }
+diesel_migrations = "1.4"
