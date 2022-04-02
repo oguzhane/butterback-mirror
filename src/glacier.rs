@@ -8,7 +8,7 @@ use rusoto_glacier::{
 };
 use rusoto_glacier::{CompleteMultipartUploadInput, GlacierClient, UploadMultipartPartInput};
 
-use crate::backup::{ArchiveDescription, CloudTarget, InventoryEntry, JobDescription};
+use crate::backup::{ArchiveDescription, CloudTarget, JobDescription};
 
 // 128MB chunks
 const CHUNK_SIZE: u64 = 128 * 1024 * 1024;
@@ -159,7 +159,7 @@ impl CloudTarget for GlacierVault {
         })
     }
 
-    async fn inventory(&self) -> anyhow::Result<crate::backup::Inventory> {
+    async fn inventory(&self) -> anyhow::Result<Vec<ArchiveDescription>> {
         let request = rusoto_glacier::DescribeVaultInput {
             account_id: self.account_id.clone(),
             vault_name: self.vault_name.clone(),
@@ -210,24 +210,10 @@ impl CloudTarget for GlacierVault {
 
         let vault_inventory: GlacierVaultInventory = serde_json::from_str(s)?;
         println!("Vault inventory: {}", vault_inventory.inventory_date);
-        let inventory: crate::backup::Inventory = vault_inventory
+        let inventory: Vec<ArchiveDescription> = vault_inventory
             .archive_list
             .into_iter()
-            .filter_map(|desc| {
-                let desc: ArchiveDescription = desc.into();
-                let job = match desc.description.parse() {
-                    Ok(job) => job,
-                    Err(_) => {
-                        log::error!(
-                            "Could not parse archive {} with description {}",
-                            desc.archive_id,
-                            desc.description
-                        );
-                        return None;
-                    }
-                };
-                Some(InventoryEntry { archive: desc, job })
-            })
+            .map(Into::into)
             .collect();
         Ok(inventory)
     }

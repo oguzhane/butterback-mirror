@@ -64,6 +64,31 @@ impl Inventory {
         Ok(s)
     }
 
+    pub fn reconstruct(
+        path: &Path,
+        archives: impl IntoIterator<Item = ArchiveDescription>,
+    ) -> anyhow::Result<Self> {
+        let inventory: Self = archives
+            .into_iter()
+            .filter_map(|desc| {
+                let job = match desc.description.parse() {
+                    Ok(job) => job,
+                    Err(_) => {
+                        log::error!(
+                            "Could not parse archive {} with description {}",
+                            desc.archive_id,
+                            desc.description
+                        );
+                        return None;
+                    }
+                };
+                Some(InventoryEntry { archive: desc, job })
+            })
+            .collect();
+        inventory.write(path)?;
+        Ok(inventory)
+    }
+
     pub fn volumes(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.inventory
             // #[feature(slice_group_by)] #80552 ?
@@ -155,7 +180,7 @@ pub trait CloudTarget {
         description: JobDescription,
     ) -> anyhow::Result<Self::UploadJob>;
 
-    async fn inventory(&self) -> anyhow::Result<Inventory>;
+    async fn inventory(&self) -> anyhow::Result<Vec<ArchiveDescription>>;
 
     async fn continue_job(
         &self,
