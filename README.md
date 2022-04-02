@@ -1,7 +1,7 @@
 # Butterback
 
-[![https://img.shields.io/badge/doc-public-blue](doc)](https://rubdos.gitlab.io/butterback/doc/butterback/)
-[![https://img.shields.io/badge/doc-dev-blue](doc-private)](https://rubdos.gitlab.io/butterback/doc-private/butterback/)
+[![doc](https://img.shields.io/badge/doc-public-blue)](https://rubdos.gitlab.io/butterback/doc/butterback/)
+[![doc-private](https://img.shields.io/badge/doc-dev-blue)](https://rubdos.gitlab.io/butterback/doc-private/butterback/)
 
 *... because you want your `btrfs` subvolume back.*
 
