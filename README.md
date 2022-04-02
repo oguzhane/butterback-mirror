@@ -1,5 +1,8 @@
 # Butterback
 
+[![https://img.shields.io/badge/doc-public-blue](doc)](https://rubdos.gitlab.io/butterback/doc/butterback/)
+[![https://img.shields.io/badge/doc-dev-blue](doc-private)](https://rubdos.gitlab.io/butterback/doc-private/butterback/)
+
 *... because you want your `btrfs` subvolume back.*
 
 Butterback is a `btrfs` subvolume back-up tool for public cloud.
