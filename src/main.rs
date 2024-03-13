@@ -142,7 +142,7 @@ impl InventoryScanCommand {
         } = self;
         let client = glacier::GlacierVault::vault(region.parse()?, vault);
         let inventory = client.inventory().await?;
-        inventory.write(&inventory_path)?;
+        Inventory::reconstruct(&inventory_path, inventory)?;
         Ok(())
     }
 }
