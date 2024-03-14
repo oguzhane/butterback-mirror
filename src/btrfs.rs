@@ -30,11 +30,13 @@ pub enum BtrfsError {
 pub struct BtrfsBackupPlanner {
     root: BtrfsSubvolumeMetadata,
     btrfs_prefix: String,
+    subvolume_relative_path: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct BtrfsSubvolumeMetadata {
     pub subvolume: PathBuf,
+    pub subvolume_relative: String,
     pub name: String,
     pub generation: u64,
     pub uuid: String,
@@ -75,6 +77,7 @@ impl BtrfsSubvolumeMetadata {
         use std::str::FromStr;
         Ok(BtrfsSubvolumeMetadata {
             subvolume,
+            subvolume_relative: std::str::from_utf8(&result.stdout).expect("btrfs subvolume show output").lines().next().expect("Subvolume relative path").to_string(),
             name: field("Name").expect("name in output"),
             generation: field("Generation")
                 .expect("generation in output")
@@ -101,11 +104,13 @@ impl BtrfsBackupPlanner {
     pub async fn for_subvolume(subvolume: PathBuf) -> Result<BtrfsBackupPlanner, BtrfsError> {
         let meta = BtrfsSubvolumeMetadata::parse(subvolume).await?;
         let btrfs_prefix = meta.name.clone();
+        let subvolume_relative_path = meta.subvolume_relative.clone();
         log::info!("BTRFS volume name: `{}`", btrfs_prefix);
 
         Ok(Self {
             root: meta,
             btrfs_prefix,
+            subvolume_relative_path,
         })
     }
 
@@ -113,7 +118,7 @@ impl BtrfsBackupPlanner {
         let mut to_snapshot = vec![];
         let mut to_recurse = VecDeque::from(vec![self]);
 
-        while let Some(Self { root, btrfs_prefix }) = to_recurse.pop_front() {
+        while let Some(Self { root, btrfs_prefix, subvolume_relative_path }) = to_recurse.pop_front() {
             let subvol = root.subvolume.clone();
 
             to_snapshot.push(root.clone());
@@ -139,7 +144,7 @@ impl BtrfsBackupPlanner {
                 let cap = parser.captures(&line).expect("btrfs output");
                 let sub = cap.name("path").unwrap().as_str();
                 let path = Path::new(sub);
-                let path = path.strip_prefix(&btrfs_prefix).expect("subvolume prefix");
+                let path = path.strip_prefix(&subvolume_relative_path).expect("subvolume prefix");
                 let sub = subvol.join(path);
                 log::info!("Recursively found subvolume: {}", sub.display());
 
